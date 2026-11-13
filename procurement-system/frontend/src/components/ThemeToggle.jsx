@@ -2,7 +2,7 @@ import { Moon, Sun } from 'lucide-react';
 import { useTheme } from '../lib/theme';
 import { cn } from '../lib/utils';
 
-/** Round light/dark switch; the change rolls across the screen as a liquid wave. */
+/** Round light/dark switch; the new theme grows out of this button as a circle. */
 export default function ThemeToggle({ className }) {
   const theme = useTheme((s) => s.theme);
   const toggle = useTheme((s) => s.toggle);

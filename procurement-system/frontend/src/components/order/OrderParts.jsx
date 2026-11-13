@@ -2,6 +2,11 @@
 import { FileText, ExternalLink, ShieldCheck, ShieldAlert, Truck, Package } from 'lucide-react';
 import { Badge, StatusBadge, KV } from '../ui';
 import { fileUrl, fmtDate, fmtDateTime, fmtINR, cn } from '../../lib/utils';
+import { useContext } from 'react';
+import AuthContext from '../../context/AuthContext';
+
+// Faculty never see prices. Read the context directly so these parts also render outside AuthProvider.
+const useShowPrices = () => useContext(AuthContext)?.canSeePrices ?? true;
 
 export function DocLink({ url, label }) {
   if (!url) return null;
@@ -82,6 +87,7 @@ export function GateHistory({ checks = [] }) {
  */
 export function ShipmentCard({ shipment: s, names, actions, children }) {
   const lineName = (it) => it.request_item?.product?.name || names?.get(it.request_item_id) || 'Item';
+  const showPrices = useShowPrices();
   return (
     <div className="rounded-xl border border-slate-200 bg-surface p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -89,7 +95,7 @@ export function ShipmentCard({ shipment: s, names, actions, children }) {
           <span className="w-8 h-8 rounded-lg bg-orange-50 text-orange-600 grid place-items-center shrink-0"><Truck className="w-4 h-4" /></span>
           <div className="min-w-0">
             <p className="font-mono text-[12.5px] font-semibold text-slate-900 truncate">{s.shipment_number}</p>
-            <p className="text-[11px] text-slate-500">Invoice {s.invoice_number} · {fmtINR(s.invoice_amount)}</p>
+            <p className="text-[11px] text-slate-500">Invoice {s.invoice_number}{showPrices ? ` · ${fmtINR(s.invoice_amount)}` : ''}</p>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -97,11 +103,11 @@ export function ShipmentCard({ shipment: s, names, actions, children }) {
           {actions}
         </div>
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className={cn('grid grid-cols-2 gap-3', showPrices ? 'md:grid-cols-4' : 'md:grid-cols-3')}>
         <KV label="Vehicle" value={s.vehicle_number || '—'} mono />
         <KV label="Expected" value={s.expected_arrival ? fmtDate(s.expected_arrival) : '—'} />
         <KV label="Packages" value={s.num_packages ?? '—'} />
-        <KV label="Billable" value={s.billable_amount != null ? fmtINR(s.billable_amount) : '—'} />
+        {showPrices && <KV label="Billable" value={s.billable_amount != null ? fmtINR(s.billable_amount) : '—'} />}
       </div>
       <ul className="text-xs text-slate-600 space-y-0.5">
         {(s.items || []).map((it) => (
@@ -122,7 +128,7 @@ export function ShipmentCard({ shipment: s, names, actions, children }) {
       {s.review_remarks && <p className="text-xs text-slate-500">Review: {s.review_remarks}</p>}
       <GateHistory checks={s.gate_checks} />
       <div className="flex flex-wrap gap-2">
-        <DocLink url={s.invoice_url} label="Invoice" />
+        {showPrices && <DocLink url={s.invoice_url} label="Invoice" />}
       </div>
       {children}
     </div>
@@ -131,6 +137,7 @@ export function ShipmentCard({ shipment: s, names, actions, children }) {
 
 /** Work-order quantity ledger: [{ request_item_id, product, ordered, accepted, in_flight, remaining, unit_price }] */
 export function LedgerTable({ ledger = [] }) {
+  const showPrices = useShowPrices();
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-surface">
       <table className="w-full text-sm">
@@ -141,7 +148,7 @@ export function LedgerTable({ ledger = [] }) {
             <th className="text-right font-semibold px-3 py-2">Accepted</th>
             <th className="text-right font-semibold px-3 py-2">In transit</th>
             <th className="text-right font-semibold px-3 py-2">Remaining</th>
-            <th className="text-right font-semibold px-3 py-2">Unit price</th>
+            {showPrices && <th className="text-right font-semibold px-3 py-2">Unit price</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
@@ -152,7 +159,7 @@ export function LedgerTable({ ledger = [] }) {
               <td className="px-3 py-2 text-right tabular text-emerald-700">{l.accepted}</td>
               <td className="px-3 py-2 text-right tabular text-orange-600">{l.in_flight}</td>
               <td className={cn('px-3 py-2 text-right tabular font-semibold', l.remaining ? 'text-slate-900' : 'text-slate-400')}>{l.remaining}</td>
-              <td className="px-3 py-2 text-right tabular text-slate-600">{l.unit_price != null ? fmtINR(l.unit_price, { decimals: true }) : '—'}</td>
+              {showPrices && <td className="px-3 py-2 text-right tabular text-slate-600">{l.unit_price != null ? fmtINR(l.unit_price, { decimals: true }) : '—'}</td>}
             </tr>
           ))}
         </tbody>

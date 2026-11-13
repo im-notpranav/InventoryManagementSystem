@@ -11,6 +11,10 @@ export const STATUS = {
   wo_issued: { tone: 'indigo', label: 'Work order issued' },
   in_delivery: { tone: 'orange', label: 'In delivery' },
   completed: { tone: 'emerald', label: 'Completed' },
+  withdrawn: { tone: 'slate', label: 'Withdrawn' },
+  resubmitted: { tone: 'blue', label: 'Resubmitted' }, // approval log entry
+  // Request closed after its work order was cancelled; also a cancelled work order / delivery / quote.
+  cancelled: { tone: 'slate', label: 'Cancelled' },
   // Quotations
   selected: { tone: 'emerald', label: 'Selected' },
   submitted: { tone: 'blue', label: 'Submitted' },
@@ -22,6 +26,7 @@ export const STATUS = {
   gate_blocked: { tone: 'red', label: 'Blocked at gate' },
   received: { tone: 'teal', label: 'Awaiting review' },
   reviewed: { tone: 'pink', label: 'Awaiting bill approval' },
+  bill_returned: { tone: 'red', label: 'Bill sent back' },
   bill_approved: { tone: 'indigo', label: 'Awaiting payment' },
   paid: { tone: 'emerald', label: 'Paid' },
   // Gate checks
@@ -67,7 +72,10 @@ export function orderStep(pr) {
   switch (pr?.status) {
     case 'pending':
     case 'rejected':
+    case 'withdrawn':
       return 1;
+    case 'cancelled': // closed after its work order was cancelled
+      return 3;
     case 'approved':
     case 'rfq_sent':
       return 2;

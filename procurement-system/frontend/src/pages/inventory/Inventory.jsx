@@ -18,7 +18,7 @@ const STATUS_LABEL = { out: 'Out of stock', low: 'Low stock', ok: 'In stock' };
 const EMPTY_ADD = { product_id: '', quantity_available: 0, reorder_point: 5, min_stock: 0, max_stock: 9999 };
 
 export default function Inventory() {
-  const { isAdmin, user } = useAuth();
+  const { isAdmin, user, canSeePrices } = useAuth();
   const collegeWide = !user?.department; // super admin / watchman / accountant see every department
   const toast = useToast();
   const location = useLocation();
@@ -125,11 +125,17 @@ export default function Inventory() {
   };
 
   const exportCsv = () =>
-    downloadCsv(
-      'inventory.csv',
-      ['Department', 'Product', 'SKU', 'Category', 'Qty', 'Reorder', 'Min', 'Max', 'Unit Price', 'Total Value', 'Status'],
-      filtered.map((r) => [r.department, r.product?.name, r.product?.sku, r.product?.category?.name, r.quantity_available, r.reorder_point, r.min_stock, r.max_stock, r.product?.unit_price, Number(r.product?.unit_price || 0) * (r.quantity_available || 0), STATUS_LABEL[rowStatus(r)]]),
-    );
+    canSeePrices
+      ? downloadCsv(
+        'inventory.csv',
+        ['Department', 'Product', 'SKU', 'Category', 'Qty', 'Reorder', 'Min', 'Max', 'Unit Price', 'Total Value', 'Status'],
+        filtered.map((r) => [r.department, r.product?.name, r.product?.sku, r.product?.category?.name, r.quantity_available, r.reorder_point, r.min_stock, r.max_stock, r.product?.unit_price, Number(r.product?.unit_price || 0) * (r.quantity_available || 0), STATUS_LABEL[rowStatus(r)]]),
+      )
+      : downloadCsv(
+        'inventory.csv',
+        ['Department', 'Product', 'SKU', 'Category', 'Qty', 'Reorder', 'Min', 'Max', 'Status'],
+        filtered.map((r) => [r.department, r.product?.name, r.product?.sku, r.product?.category?.name, r.quantity_available, r.reorder_point, r.min_stock, r.max_stock, STATUS_LABEL[rowStatus(r)]]),
+      );
 
   const s = summary || {};
   const totalValue = s.total_value != null ? Number(s.total_value) : rows.reduce((acc, r) => acc + Number(r.product?.unit_price || 0) * (r.quantity_available || 0), 0);
@@ -173,8 +179,11 @@ export default function Inventory() {
     },
     { key: 'minmax', header: 'Min / Max', hideBelow: 'lg', sortable: false, render: (r) => <span className="text-xs text-slate-500 tabular">{r.min_stock} / {r.max_stock}</span> },
     { key: 'status', header: 'Status', hideBelow: 'md', render: (r) => { const st = rowStatus(r); return <Badge tone={STATUS_TONE[st]} dot pulse={st === 'out'}>{STATUS_LABEL[st]}</Badge>; } },
-    { key: 'unit_price', header: 'Unit price', align: 'right', hideBelow: 'lg', sortValue: (r) => Number(r.product?.unit_price || 0), render: (r) => <span className="tabular text-slate-600">{fmtINR(r.product?.unit_price)}</span> },
-    { key: 'value', header: 'Value', align: 'right', hideBelow: 'md', sortValue: (r) => Number(r.product?.unit_price || 0) * (r.quantity_available || 0), render: (r) => <span className="tabular font-medium text-slate-800">{fmtINR(Number(r.product?.unit_price || 0) * (r.quantity_available || 0))}</span> },
+    // Faculty never see prices.
+    ...(canSeePrices ? [
+      { key: 'unit_price', header: 'Unit price', align: 'right', hideBelow: 'lg', sortValue: (r) => Number(r.product?.unit_price || 0), render: (r) => <span className="tabular text-slate-600">{fmtINR(r.product?.unit_price)}</span> },
+      { key: 'value', header: 'Value', align: 'right', hideBelow: 'md', sortValue: (r) => Number(r.product?.unit_price || 0) * (r.quantity_available || 0), render: (r) => <span className="tabular font-medium text-slate-800">{fmtINR(Number(r.product?.unit_price || 0) * (r.quantity_available || 0))}</span> },
+    ] : []),
     ...(isAdmin
       ? [{ key: 'actions', header: '', sortable: false, align: 'right', hideBelow: 'md', render: (r) => (
           <div onClick={(e) => e.stopPropagation()}>
@@ -202,9 +211,9 @@ export default function Inventory() {
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={cn('grid grid-cols-2 gap-4', canSeePrices ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
         <StatCard index={0} loading={loading} label="Tracked products" value={s.total_products ?? rows.length} icon={Package} tone="brand" active={statusFilter === 'all'} onClick={() => setStatusFilter('all')} />
-        <StatCard index={1} loading={loading} label="Inventory value" value={fmtINR(totalValue)} icon={IndianRupee} tone="emerald" />
+        {canSeePrices && <StatCard index={1} loading={loading} label="Inventory value" value={fmtINR(totalValue)} icon={IndianRupee} tone="emerald" />}
         <StatCard index={2} loading={loading} label="Low stock" value={s.low_stock_count ?? counts.low} icon={TrendingDown} tone="amber" active={statusFilter === 'low'} onClick={() => setStatusFilter('low')} hint="At or below reorder point" />
         <StatCard index={3} loading={loading} label="Out of stock" value={s.out_of_stock_count ?? counts.out} icon={AlertTriangle} tone="red" active={statusFilter === 'out'} onClick={() => setStatusFilter('out')} />
       </div>

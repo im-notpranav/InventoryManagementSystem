@@ -2,9 +2,10 @@
 
 export const cn = (...classes) => classes.flat().filter(Boolean).join(' ');
 
+// Empty = same origin as the app (Vite forwards /api and /uploads to the API).
 export const API_ORIGIN =
   (import.meta.env.VITE_API_URL && String(import.meta.env.VITE_API_URL).replace(/\/api\/?$/i, '')) ||
-  'http://localhost:5000';
+  '';
 
 /** Resolve an uploaded-file path ("uploads/x.pdf" | "/uploads/x.pdf" | full URL) to a URL. */
 export const fileUrl = (path) => {

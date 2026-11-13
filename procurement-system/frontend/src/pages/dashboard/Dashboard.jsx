@@ -12,6 +12,7 @@ import { StatCard, Card, DataTable, StatusBadge, Button, EmptyState, Stagger, St
 import { fmtDate, timeAgo, dataOf, fmtINR } from '../../lib/utils';
 import { statusMeta } from '../../lib/status';
 import { DOT } from '../../components/ui/Badge';
+import HodInsights from '../../components/dashboard/HodInsights';
 
 const ICON_TONE = {
   amber: 'bg-amber-50 text-amber-600',
@@ -33,7 +34,7 @@ const greeting = () => {
 };
 
 export default function Dashboard() {
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, canSeePrices } = useAuth();
   const navigate = useNavigate();
   const openChat = useChatbotStore((s) => s.open);
   const [prs, setPrs] = useState([]);
@@ -177,6 +178,9 @@ export default function Dashboard() {
         ))}
       </div>
 
+      {/* HOD: spending, today's arrivals, order-cycle tracker, overdue & delays */}
+      {isAdmin && <HodInsights />}
+
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Recent PRs */}
         <div className="xl:col-span-2 space-y-6">
@@ -286,10 +290,12 @@ export default function Dashboard() {
             ) : (
               <>
                 <div className="flex items-end justify-between">
-                  <div>
-                    <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Stock value</p>
-                    <p className="font-display text-2xl font-bold text-slate-900 mt-0.5">{totalValue != null ? fmtINR(totalValue) : '—'}</p>
-                  </div>
+                  {canSeePrices ? (
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Stock value</p>
+                      <p className="font-display text-2xl font-bold text-slate-900 mt-0.5">{totalValue != null ? fmtINR(totalValue) : '—'}</p>
+                    </div>
+                  ) : <div />}
                   <div className="text-right">
                     <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Products</p>
                     <p className="font-display text-xl font-bold text-slate-900">{inventorySummary?.total_products ?? '—'}</p>

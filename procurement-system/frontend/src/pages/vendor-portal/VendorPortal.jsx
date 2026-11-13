@@ -2,17 +2,19 @@
 //   RFQ → quote (unit price per item + delivery date + PDF)
 //   Work order → invoice a delivery (qty per item + invoice PDF)
 //   Invoiced → dispatch details (vehicle, arrival, packages) → gate pass (QR + code)
-//   Reviewed → billing → paid
+//   Reviewed → billing → paid   (an invoice sent back by accounts → upload a corrected one)
+//   A work order that cannot be delivered can be declined before any goods pass the gate.
 import { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell, CheckCircle2, ClipboardList, FileSearch, Truck, Receipt, LayoutDashboard, ArrowRight, QrCode, Printer, Trash2,
-  IndianRupee, ShieldAlert, Send,
+  IndianRupee, ShieldAlert, Send, Ban, FileWarning,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../api/axios';
 import CountUp from '../../components/reactbits/CountUp/CountUp';
 import { LedgerTable, ShipmentCard, DocLink, SectionTitle, ErrorNote } from '../../components/order/OrderParts';
+import ReasonModal from '../../components/order/ReasonModal';
 import {
   StatCard, Card, Button, Modal, Field, Input, Textarea, FileDrop, Tabs, StatusBadge, Badge, EmptyState, KV, Stagger, StaggerItem,
   DataTable, useToast, useConfirm, ErrorState, PageSkeleton,
@@ -26,7 +28,9 @@ const TABS = [
   { key: 'orders', label: 'Work Orders', icon: ClipboardList },
   { key: 'payments', label: 'Payments', icon: Receipt },
 ];
-const BILLING = ['reviewed', 'bill_approved', 'paid'];
+const BILLING = ['reviewed', 'bill_returned', 'bill_approved', 'paid'];
+const PAST_GATE = ['received', 'reviewed', 'bill_approved', 'bill_returned', 'paid'];
+const OPEN_WO = ['issued', 'in_delivery'];
 const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const today = () => new Date().toISOString().slice(0, 10);
 const rfqOpen = (r) => r.request?.status === 'rfq_sent' && !r.closed;
@@ -49,6 +53,8 @@ export default function VendorPortal() {
   const [invoicing, setInvoicing] = useState(null); // wo
   const [dispatching, setDispatching] = useState(null); // shipment
   const [passFor, setPassFor] = useState(null); // shipment_id
+  const [correcting, setCorrecting] = useState(null); // shipment sent back by accounts
+  const [declining, setDeclining] = useState(null); // wo
 
   const load = async () => {
     if (!vendor_id) {
@@ -71,13 +77,25 @@ export default function VendorPortal() {
 
   const shipments = useMemo(() => wos.flatMap((w) => (w.shipments || []).map((s) => ({ ...s, wo: w }))), [wos]);
   const toQuote = rfqs.filter((r) => rfqOpen(r) && !r.submission);
-  const toInvoice = wos.filter((w) => w.status !== 'completed' && (w.ledger || []).some((l) => l.remaining > 0) && !(w.shipments || []).some((s) => s.status === 'invoiced'));
+  // Quoted but not yet decided: still revisable until the RFQ closes.
+  const quoted = rfqs.filter((r) => r.request?.status === 'rfq_sent' && r.submission?.status === 'pending');
+  const toInvoice = wos.filter((w) => OPEN_WO.includes(w.status) && (w.ledger || []).some((l) => l.remaining > 0) && !(w.shipments || []).some((s) => s.status === 'invoiced'));
   const toDispatch = shipments.filter((s) => s.status === 'invoiced');
   const onTheWay = shipments.filter((s) => s.status === 'dispatched');
   const blocked = shipments.filter((s) => s.status === 'gate_blocked');
+  const returned = shipments.filter((s) => s.status === 'bill_returned');
   const bills = shipments.filter((s) => BILLING.includes(s.status));
-  const paidTotal = bills.filter((s) => s.status === 'paid').reduce((n, s) => n + Number(s.billable_amount || 0), 0);
-  const actionCount = toQuote.length + toInvoice.length + toDispatch.length;
+  // Sum the instalments, so part payments count before a bill is fully paid.
+  const paidTotal = bills.reduce((n, s) => n + Number(s.paid_total || 0), 0);
+  const balanceDue = bills.reduce((n, s) => n + Number(s.balance || 0), 0);
+  const actionCount = toQuote.length + toInvoice.length + toDispatch.length + returned.length;
+  const canDecline = (w) => OPEN_WO.includes(w.status) && !(w.shipments || []).some((s) => PAST_GATE.includes(s.status));
+
+  const decline = async (reason) => {
+    const res = await api.post(`/work-orders/${declining.wo_id}/decline`, { reason });
+    toast.success(res.data?.message || 'Work order declined');
+    load();
+  };
 
   const withdraw = async (s) => {
     if (!(await confirm({ title: `Withdraw invoice ${s.invoice_number}?`, message: 'Use this if the invoice was wrong. You can submit a new one.', confirmText: 'Withdraw' }))) return;
@@ -107,6 +125,9 @@ export default function VendorPortal() {
           <Button size="xs" icon={QrCode} onClick={() => setPassFor(s.shipment_id)}>Gate pass</Button>
         </>
       )}
+      {s.status === 'bill_returned' && (
+        <Button size="xs" variant="danger" icon={FileWarning} onClick={() => setCorrecting(s)}>Upload corrected invoice</Button>
+      )}
     </>
   );
 
@@ -120,12 +141,16 @@ export default function VendorPortal() {
             </span>
             <h1 className="mt-4 text-3xl sm:text-4xl lg:text-5xl font-extrabold uppercase tracking-[-0.02em] text-slate-900 leading-none break-words">{user?.name || 'Vendor'}</h1>
             <p className="text-slate-500 mt-2 max-w-xl text-sm sm:text-base">
-              {actionCount > 0 ? `${actionCount} thing${actionCount > 1 ? 's' : ''} need your action.` : 'Nothing pending. New RFQs and work orders appear here.'}
+              {actionCount > 0
+                ? `${actionCount} thing${actionCount > 1 ? 's' : ''} need your action.`
+                : quoted.length > 0
+                  ? `${quoted.length} quotation${quoted.length > 1 ? 's' : ''} submitted, waiting for the department's decision.`
+                  : 'Nothing pending. New RFQs and work orders appear here.'}
             </p>
           </div>
           <div className="flex gap-6 sm:gap-8">
             <Hero n={toQuote.length} label="RFQs to quote" />
-            <Hero n={wos.filter((w) => w.status !== 'completed').length} label="Open orders" />
+            <Hero n={wos.filter((w) => OPEN_WO.includes(w.status)).length} label="Open orders" />
             <Hero n={onTheWay.length} label="On the way" />
           </div>
         </div>
@@ -141,7 +166,7 @@ export default function VendorPortal() {
                 <StatCard index={0} label="RFQs to quote" value={toQuote.length} icon={FileSearch} tone="amber" onClick={() => setTab('rfqs')} />
                 <StatCard index={1} label="Deliveries to invoice" value={toInvoice.length} icon={Send} tone="blue" onClick={() => setTab('orders')} />
                 <StatCard index={2} label="Blocked at gate" value={blocked.length} icon={ShieldAlert} tone={blocked.length ? 'red' : 'slate'} onClick={() => setTab('orders')} />
-                <StatCard index={3} label="Paid to you" value={fmtINR(paidTotal)} icon={IndianRupee} tone="emerald" onClick={() => setTab('payments')} />
+                <StatCard index={3} label="Paid to you" value={fmtINR(paidTotal)} icon={IndianRupee} tone="emerald" hint={balanceDue > 0 ? fmtINR(balanceDue) + ' still to be paid' : undefined} onClick={() => setTab('payments')} />
               </div>
 
               <Card title="Actions required" icon={Bell} description="Do these in order">
@@ -160,6 +185,10 @@ export default function VendorPortal() {
                     <ActionRow key={`d-${s.shipment_id}`} tone="violet" icon={Truck} title="Add dispatch details"
                       sub={`${s.shipment_number} · invoice ${s.invoice_number}`} cta="Dispatch" onClick={() => setDispatching(s)} />
                   ))}
+                  {returned.map((s) => (
+                    <ActionRow key={`r-${s.shipment_id}`} tone="red" icon={FileWarning} title={`Invoice ${s.invoice_number} was sent back`}
+                      sub={`${s.shipment_number} · ${s.bill_return_reason || 'The accounts office needs a corrected invoice'}`} cta="Correct" onClick={() => setCorrecting(s)} />
+                  ))}
                   {blocked.map((s) => (
                     <div key={`b-${s.shipment_id}`} className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50/60 px-4 py-3">
                       <ShieldAlert className="w-5 h-5 text-red-600 shrink-0" />
@@ -174,6 +203,23 @@ export default function VendorPortal() {
                   )}
                 </Stagger>
               </Card>
+
+              {quoted.length > 0 && (
+                <Card title="Quotations submitted" icon={FileSearch} description="Waiting for the department's decision. You can revise until the RFQ closes.">
+                  <div className="space-y-2">
+                    {quoted.map((r) => (
+                      <div key={`s-${r.rfq_id}`} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 px-4 py-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-slate-800"><span className="font-mono">{r.request?.pr_number}</span> · {fmtINR(r.submission.total_price)}</p>
+                          <p className="text-xs text-slate-500 truncate">{itemsText(r.request?.items)}{r.request?.rfq_closes_at ? ` · closes ${fmtDate(r.request.rfq_closes_at)}` : ''}</p>
+                        </div>
+                        <Badge tone="blue">Submitted</Badge>
+                        {rfqOpen(r) && <Button size="xs" variant="secondary" onClick={() => setQuoting(r)}>Revise</Button>}
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
 
               {onTheWay.length > 0 && (
                 <Card title="On the way" icon={Truck} description="Give the gate pass to the driver">
@@ -197,7 +243,7 @@ export default function VendorPortal() {
                 { key: 'items', header: 'Items', render: (r) => <span className="text-slate-700 cell-text block">{itemsText(r.request?.items)}</span> },
                 { key: 'closes', header: 'Closes', hideBelow: 'md', render: (r) => <span className="text-xs text-slate-600">{fmtDate(r.request?.rfq_closes_at)}</span> },
                 { key: 'quote', header: 'Your quote', align: 'right', render: (r) => (r.submission ? <span className="tabular text-slate-900">{fmtINR(r.submission.total_price)}</span> : <span className="text-xs text-slate-400">—</span>) },
-                { key: 'status', header: 'Status', render: (r) => (r.submission ? <StatusBadge status={r.submission.status} /> : rfqOpen(r) ? <Badge tone="amber" dot pulse>Open</Badge> : <Badge tone="slate">Closed</Badge>) },
+                { key: 'status', header: 'Status', render: (r) => (r.submission ? (r.submission.status === 'pending' ? <Badge tone="blue">Submitted</Badge> : <StatusBadge status={r.submission.status} />) : rfqOpen(r) ? <Badge tone="amber" dot pulse>Open</Badge> : <Badge tone="slate">Closed</Badge>) },
                 { key: 'act', header: '', align: 'right', render: (r) => (rfqOpen(r) && (!r.submission || r.submission.status === 'pending')
                   ? <Button size="xs" variant={r.submission ? 'secondary' : 'warning'} onClick={() => setQuoting(r)}>{r.submission ? 'Revise' : 'Quote'}</Button>
                   : null) },
@@ -219,11 +265,18 @@ export default function VendorPortal() {
                     actions={
                       <div className="flex items-center gap-2">
                         <StatusBadge status={w.status} />
+                        {canDecline(w) && <Button size="sm" variant="ghost" icon={Ban} onClick={() => setDeclining(w)}>Decline</Button>}
                         {toInvoice.includes(w) && <Button size="sm" icon={Send} onClick={() => setInvoicing(w)}>Invoice delivery</Button>}
                       </div>
                     }
                   >
                     <div className="space-y-4">
+                      {w.status === 'cancelled' && (
+                        <p className="text-sm rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-700">
+                          {w.cancelled_by === 'vendor' ? 'You declined this work order' : 'The department cancelled this work order'}
+                          {w.cancelled_at ? ` on ${fmtDate(w.cancelled_at)}` : ''}{w.cancel_reason ? `: ${w.cancel_reason}` : ''}. Do not deliver against it.
+                        </p>
+                      )}
                       {w.terms && <div><SectionTitle>Terms</SectionTitle><p className="text-sm text-slate-700 whitespace-pre-line">{w.terms}</p></div>}
                       <LedgerTable ledger={w.ledger} />
                       {(w.shipments || []).length > 0 && (
@@ -247,14 +300,18 @@ export default function VendorPortal() {
               emptyIcon={Receipt}
               emptyTitle="No bills yet"
               emptyDescription="After the department accepts your goods, the bill appears here."
-              footer={<span>Paid so far: {fmtINR(paidTotal)}</span>}
+              footer={<span>Paid so far: <b className="tabular">{fmtINR(paidTotal)}</b> · Still to be paid: <b className="tabular">{fmtINR(balanceDue)}</b></span>}
               columns={[
                 { key: 'sn', header: 'Delivery', render: (s) => <span className="font-mono text-[12.5px] font-semibold text-slate-800">{s.shipment_number}</span> },
-                { key: 'inv', header: 'Invoice', render: (s) => <span className="text-xs text-slate-600">{s.invoice_number}</span> },
-                { key: 'amt', header: 'Invoiced', align: 'right', hideBelow: 'md', render: (s) => <span className="tabular text-slate-500">{fmtINR(s.invoice_amount)}</span> },
+                { key: 'inv', header: 'Invoice', hideBelow: 'md', render: (s) => <span className="text-xs text-slate-600">{s.invoice_number}</span> },
+                { key: 'amt', header: 'Invoiced', align: 'right', hideBelow: 'lg', render: (s) => <span className="tabular text-slate-500">{fmtINR(s.invoice_amount)}</span> },
                 { key: 'bill', header: 'Payable', align: 'right', render: (s) => <span className="tabular font-semibold text-slate-900">{fmtINR(s.billable_amount)}</span> },
-                { key: 'status', header: 'Status', render: (s) => <StatusBadge status={s.status} /> },
-                { key: 'paid', header: 'Payment', hideBelow: 'md', render: (s) => (s.status === 'paid' ? <span className="text-xs text-slate-600">{fmtDate(s.payment_date)} · {s.payment_mode}{s.payment_ref ? ` · ${s.payment_ref}` : ''}</span> : <span className="text-xs text-slate-400">—</span>) },
+                { key: 'paid_total', header: 'Paid', align: 'right', render: (s) => <span className={cn('tabular', s.paid_total > 0 ? 'text-emerald-700 font-medium' : 'text-slate-400')}>{fmtINR(s.paid_total || 0)}</span> },
+                { key: 'balance', header: 'Balance', align: 'right', render: (s) => <span className={cn('tabular', s.balance > 0 ? 'text-slate-900 font-semibold' : 'text-slate-400')}>{fmtINR(s.balance ?? 0)}</span> },
+                { key: 'status', header: 'Status', render: (s) => (s.status === 'bill_approved' && s.paid_total > 0
+                  ? <Badge tone="amber" dot>Part paid</Badge>
+                  : <StatusBadge status={s.status} />) },
+                { key: 'payments', header: 'Payments', hideBelow: 'md', sortable: false, render: (s) => <Instalments payments={s.payments} /> },
               ]}
             />
           )}
@@ -265,7 +322,103 @@ export default function VendorPortal() {
       <InvoiceModal wo={invoicing} onClose={() => setInvoicing(null)} onDone={(s) => { setInvoicing(null); load(); if (s) setDispatching(s); }} />
       <DispatchModal shipment={dispatching} onClose={() => setDispatching(null)} onDone={(id) => { setDispatching(null); load(); setPassFor(id); }} />
       <GatePassModal shipmentId={passFor} onClose={() => setPassFor(null)} />
+      <CorrectInvoiceModal shipment={correcting} onClose={() => setCorrecting(null)} onDone={() => { setCorrecting(null); load(); }} />
+      <ReasonModal
+        open={!!declining}
+        onClose={() => setDeclining(null)}
+        icon={Ban}
+        title={`Decline ${declining?.wo_number || 'work order'}?`}
+        description="The department is told and picks another vendor. Any invoice or gate pass you created for it is cancelled. This cannot be undone."
+        label="Why can you not deliver?"
+        placeholder="e.g. The model is out of stock until next quarter"
+        confirmText="Decline work order"
+        onSubmit={decline}
+      />
     </div>
+  );
+}
+
+// The accounts office sent the invoice back: upload a corrected PDF and/or invoice number.
+function CorrectInvoiceModal({ shipment: s, onClose, onDone }) {
+  const toast = useToast();
+  const [file, setFile] = useState(null);
+  const [number, setNumber] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!s) return;
+    setFile(null);
+    setNumber(s.invoice_number || '');
+    setNote('');
+    setError('');
+  }, [s?.shipment_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!file && number.trim() === s.invoice_number) return setError('Upload the corrected invoice PDF or change the invoice number.');
+    const fd = new FormData();
+    if (file) fd.append('invoice_file', file);
+    if (number.trim()) fd.append('invoice_number', number.trim());
+    if (note.trim()) fd.append('note', note.trim());
+    setSaving(true);
+    try {
+      const res = await api.put(`/shipments/${s.shipment_id}/invoice`, fd);
+      toast.success(res.data?.message || 'Corrected invoice sent');
+      onDone();
+    } catch (err) {
+      setError(errMsg(err, 'Could not send the corrected invoice'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={!!s}
+      onClose={onClose}
+      icon={FileWarning}
+      title={`Correct invoice ${s?.invoice_number || ''}`}
+      description={s ? `${s.shipment_number} · the accounts office approves it once corrected` : ''}
+      footer={(
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button type="submit" form="correct-invoice" loading={saving} icon={Send}>Send to accounts</Button>
+        </>
+      )}
+    >
+      <form id="correct-invoice" onSubmit={submit} className="space-y-4">
+        <ErrorNote>{error}</ErrorNote>
+        {s?.bill_return_reason && (
+          <p className="text-sm rounded-xl border border-red-200 bg-red-50 text-red-800 px-3.5 py-2.5"><b>What needs fixing:</b> {s.bill_return_reason}</p>
+        )}
+        <Field label="Corrected invoice (PDF)">
+          <FileDrop file={file} onChange={setFile} accept=".pdf" label="Upload the corrected invoice" compact />
+        </Field>
+        <Field label="Invoice number" hint="Change it only if the corrected invoice has a new number.">
+          <Input value={number} onChange={(e) => setNumber(e.target.value)} />
+        </Field>
+        <Field label="Note for accounts" hint="Optional">
+          <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Added the GST number" />
+        </Field>
+      </form>
+    </Modal>
+  );
+}
+
+/** Instalments paid against one bill: date · amount · mode · reference. */
+function Instalments({ payments = [] }) {
+  if (!payments.length) return <span className="text-xs text-slate-400">—</span>;
+  return (
+    <ul className="space-y-0.5">
+      {payments.map((p) => (
+        <li key={p.payment_id} className="text-xs text-slate-600 whitespace-nowrap">
+          {fmtDate(p.paid_on)} · <span className="tabular font-medium text-slate-800">{fmtINR(p.amount, { decimals: true })}</span> · {p.mode}{p.ref ? ` · ${p.ref}` : ''}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -279,9 +432,9 @@ function Hero({ n, label }) {
 }
 
 function ActionRow({ tone, icon: Icon, title, sub, cta, onClick }) {
-  const ring = { amber: 'border-amber-200 bg-amber-50/60', blue: 'border-blue-200 bg-blue-50/60', violet: 'border-violet-200 bg-violet-50/60' }[tone];
-  const btn = { amber: 'warning', blue: 'primary', violet: 'violet' }[tone];
-  const ic = { amber: 'text-amber-600', blue: 'text-blue-600', violet: 'text-violet-600' }[tone];
+  const ring = { amber: 'border-amber-200 bg-amber-50/60', blue: 'border-blue-200 bg-blue-50/60', violet: 'border-violet-200 bg-violet-50/60', red: 'border-red-200 bg-red-50/60' }[tone];
+  const btn = { amber: 'warning', blue: 'primary', violet: 'violet', red: 'danger' }[tone];
+  const ic = { amber: 'text-amber-600', blue: 'text-blue-600', violet: 'text-violet-600', red: 'text-red-600' }[tone];
   return (
     <StaggerItem className={cn('flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3', ring)}>
       <span className={cn('w-9 h-9 rounded-lg bg-surface grid place-items-center shrink-0', ic)}><Icon className="w-4 h-4" /></span>

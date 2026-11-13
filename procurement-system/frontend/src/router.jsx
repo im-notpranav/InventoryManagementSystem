@@ -28,15 +28,16 @@ const PAGES = {
   WarrantiesPage: () => import('./pages/warranties/Warranties'),
   NotificationsPage: () => import('./pages/notifications/NotificationsPage'),
   SettingsPage: () => import('./pages/settings/SettingsPage'),
+  ReportsPage: () => import('./pages/reports/Reports'),
 };
 
 // Pages each role can open, most used first (prefetch order).
 const ROLE_PAGES = {
-  Admin: ['Dashboard', 'PurchaseRequestPage', 'QuotationsPage', 'WorkOrdersPage', 'GoodsReviewPage', 'InventoryPage', 'WarrantiesPage', 'BillingPage', 'VendorsPage', 'ProductsPage', 'UsersPage', 'GateEntryPage', 'ChatbotPage', 'NotificationsPage', 'SettingsPage'],
+  Admin: ['Dashboard', 'PurchaseRequestPage', 'QuotationsPage', 'WorkOrdersPage', 'GoodsReviewPage', 'InventoryPage', 'WarrantiesPage', 'BillingPage', 'ReportsPage', 'VendorsPage', 'ProductsPage', 'UsersPage', 'GateEntryPage', 'ChatbotPage', 'NotificationsPage', 'SettingsPage'],
   'Department User': ['Dashboard', 'PurchaseRequestPage', 'GoodsReviewPage', 'InventoryPage', 'WarrantiesPage', 'ChatbotPage', 'NotificationsPage', 'SettingsPage'],
   Vendor: ['VendorPortalPage', 'NotificationsPage', 'SettingsPage'],
   Watchman: ['GateEntryPage', 'NotificationsPage', 'SettingsPage'],
-  Accountant: ['BillingPage', 'NotificationsPage', 'SettingsPage'],
+  Accountant: ['BillingPage', 'ReportsPage', 'NotificationsPage', 'SettingsPage'],
 };
 
 const prefetched = new Set();
@@ -56,7 +57,7 @@ export function prefetchPages(role) {
 const {
   Dashboard, InventoryPage, ProductsPage, VendorsPage, PurchaseRequestPage, GoodsReviewPage, WorkOrderPrintPage,
   VendorInvitePage, QuotationsPage, UsersPage, ChatbotPage, VendorPortalPage, GateEntryPage, BillingPage,
-  WorkOrdersPage, WarrantiesPage, NotificationsPage, SettingsPage,
+  WorkOrdersPage, WarrantiesPage, NotificationsPage, SettingsPage, ReportsPage,
 } = Object.fromEntries(Object.entries(PAGES).map(([name, load]) => [name, lazy(load)]));
 
 const ALL_ROLES = ['Admin', 'Department User', 'Vendor', 'Watchman', 'Accountant'];
@@ -115,6 +116,7 @@ export default function AppRouter() {
         <Route path="vendor-portal" element={page(['Vendor'], <VendorPortalPage />)} />
         <Route path="gate-entry" element={page(['Watchman', 'Admin'], <GateEntryPage />)} />
         <Route path="billing" element={page(['Admin', 'Accountant'], <BillingPage />)} />
+        <Route path="reports" element={page(['Admin', 'Accountant'], <ReportsPage />)} />
         <Route path="notifications" element={page(ALL_ROLES, <NotificationsPage />)} />
         <Route path="settings" element={page(ALL_ROLES, <SettingsPage />)} />
       </Route>

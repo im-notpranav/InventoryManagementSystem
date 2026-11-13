@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, ShoppingCart, Truck, Users, FileSearch, DoorOpen, Receipt, Store, ClipboardList,
-  MessageSquare, Package, Shield, Boxes, Bell, Settings, PackageCheck,
+  MessageSquare, Package, Shield, Boxes, Bell, Settings, PackageCheck, FileBarChart,
 } from 'lucide-react';
 
 /** Single source of truth for navigation, page titles and command palette entries. */
@@ -10,6 +10,7 @@ export const NAV = {
       section: 'Overview',
       items: [
         { label: 'Dashboard', icon: LayoutDashboard, to: '/dashboard', hint: 'KPIs and recent activity' },
+        { label: 'Reports', icon: FileBarChart, to: '/reports', hint: 'Monthly spend, orders and vendor performance' },
         { label: 'Assistant', icon: MessageSquare, to: '/chatbot', hint: 'Ask about stock, orders and vendors' },
       ],
     },
@@ -71,7 +72,10 @@ export const NAV = {
   Accountant: [
     {
       section: 'Finance',
-      items: [{ label: 'Bills & Payments', icon: Receipt, to: '/billing' }],
+      items: [
+        { label: 'Bills & Payments', icon: Receipt, to: '/billing' },
+        { label: 'Reports', icon: FileBarChart, to: '/reports' },
+      ],
     },
   ],
 };
@@ -96,6 +100,7 @@ export const PAGE_META = {
   '/chatbot': { title: 'Assistant', icon: MessageSquare },
   '/gate-entry': { title: 'Gate Entry', icon: DoorOpen },
   '/billing': { title: 'Billing', icon: Receipt },
+  '/reports': { title: 'Reports', icon: FileBarChart },
   '/users': { title: 'Users & Roles', icon: Users },
   '/settings': { title: 'Settings', icon: Settings },
 };

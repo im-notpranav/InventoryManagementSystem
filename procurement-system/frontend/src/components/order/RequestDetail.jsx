@@ -1,14 +1,19 @@
-// Full order trail for one purchase request + the HOD's next action.
+// Full order trail for one purchase request + the next action:
+//   HOD: approve / reject, send RFQ, pick a quote, cancel the work order, resend a returned bill.
+//   Requester: edit a pending request, fix and resubmit a rejected one, withdraw before a work order.
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, XCircle, Send, Trophy, Clock, RotateCcw, ClipboardCheck, Printer, Mail } from 'lucide-react';
+import { CheckCircle2, XCircle, Send, Trophy, Clock, RotateCcw, ClipboardCheck, Printer, Mail, Pencil, Undo2, Ban } from 'lucide-react';
 import api from '../../api/axios';
 import { useAuth } from '../../context/AuthContext';
-import { Modal, Button, Field, Textarea, Input, SearchInput, Checkbox, StatusBadge, Badge, KV, PageSkeleton, useToast } from '../ui';
+import { Modal, Button, Field, Textarea, Input, SearchInput, Checkbox, Segmented, StatusBadge, Badge, KV, PageSkeleton, useToast } from '../ui';
 import WorkflowTracker from '../WorkflowTracker';
 import { orderStep } from '../../lib/status';
 import { dataOf, errMsg, fmtDate, fmtDateTime, fmtINR, cn } from '../../lib/utils';
 import { DocLink, ItemsList, SectionTitle, ShipmentCard, ErrorNote } from './OrderParts';
+import ReasonModal from './ReasonModal';
+
+const PAST_GATE = ['received', 'reviewed', 'bill_approved', 'bill_returned', 'paid'];
 
 const defaultClose = () => {
   const d = new Date(Date.now() + 3 * 864e5);
@@ -16,13 +21,23 @@ const defaultClose = () => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T17:00`;
 };
 
-export default function RequestDetail({ requestId, open, onClose, onChanged }) {
+export default function RequestDetail({ requestId, open, onClose, onChanged, onEdit }) {
   const { user } = useAuth();
   const toast = useToast();
   const isHod = user?.role === 'Admin';
   const [pr, setPr] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [dialog, setDialog] = useState(null); // { kind: 'withdraw' | 'cancel-wo' | 'resend-bill', shipment? }
+  const [cancelNext, setCancelNext] = useState('requote');
+
+  // Runs a dialog action; errors are shown inside the dialog (ReasonModal), success reloads.
+  const post = async (fn) => {
+    const res = await fn();
+    toast.success(res?.data?.message || 'Done');
+    await load();
+    onChanged?.();
+  };
 
   const load = async () => {
     if (!requestId) return;
@@ -55,14 +70,20 @@ export default function RequestDetail({ requestId, open, onClose, onChanged }) {
   };
 
   const names = useMemo(() => new Map((pr?.items || []).map((i) => [i.item_id, i.product?.name])), [pr]);
-  const wo = pr?.work_orders?.[0];
+  // Newest first; the current work order is the newest one that is not cancelled.
+  const wo = pr?.work_orders?.find((w) => w.status !== 'cancelled') || (pr?.status === 'cancelled' ? pr?.work_orders?.[0] : null);
+  const cancelledWos = (pr?.work_orders || []).filter((w) => w.status === 'cancelled' && w !== wo);
+  const mine = pr && pr.requested_by === user?.user_id;
+  const canEdit = mine && ['pending', 'rejected'].includes(pr?.status);
+  const canWithdraw = mine && ['pending', 'approved', 'rfq_sent'].includes(pr?.status);
+  const canCancelWo = isHod && wo && ['issued', 'in_delivery'].includes(wo.status) && !(wo.shipments || []).some((s) => PAST_GATE.includes(s.status));
 
   return (
-    <Modal open={open} onClose={onClose} size="full" title={pr?.pr_number || 'Purchase request'} description={pr ? `${pr.user?.name || ''}${pr.user?.department ? ` · ${pr.user.department}` : ''} · requested ${fmtDate(pr.requested_at)}` : undefined}>
+    <Modal open={open} onClose={onClose} size="full" title={pr?.pr_number || 'Purchase request'} description={pr ? `${pr.user?.name || ''}${(pr.department || pr.user?.department) ? ` · ${pr.department || pr.user.department}` : ''} · requested ${fmtDate(pr.requested_at)}` : undefined}>
       {!pr && !error && <PageSkeleton stats={0} />}
       {pr && (
         <div className="space-y-6">
-          <WorkflowTracker currentStep={orderStep(pr)} rejected={pr.status === 'rejected'} compact />
+          <WorkflowTracker currentStep={orderStep(pr)} rejected={['rejected', 'withdrawn', 'cancelled'].includes(pr.status)} compact />
           <ErrorNote>{error}</ErrorNote>
 
           <div className="grid lg:grid-cols-3 gap-6">
@@ -72,19 +93,64 @@ export default function RequestDetail({ requestId, open, onClose, onChanged }) {
                 <ItemsList items={pr.items} />
               </section>
 
+              {(canEdit || canWithdraw) && (
+                <section className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 flex flex-wrap items-center gap-3">
+                  <p className="text-sm text-slate-600 flex-1 min-w-[220px]">
+                    {pr.status === 'rejected'
+                      ? <>Your HOD rejected this request{pr.admin_remarks ? <>: <b className="text-slate-800">{pr.admin_remarks}</b></> : ''}. Fix it and send it again.</>
+                      : pr.status === 'pending'
+                        ? 'You can still change or withdraw this request until your HOD decides.'
+                        : 'No vendor has been chosen yet, so you can still withdraw this request.'}
+                  </p>
+                  {canEdit && onEdit && (
+                    <Button size="sm" variant={pr.status === 'rejected' ? 'primary' : 'secondary'} icon={Pencil} onClick={() => onEdit(pr)}>
+                      {pr.status === 'rejected' ? 'Fix and resubmit' : 'Edit request'}
+                    </Button>
+                  )}
+                  {canWithdraw && <Button size="sm" variant="danger-soft" icon={Undo2} onClick={() => setDialog({ kind: 'withdraw' })}>Withdraw</Button>}
+                </section>
+              )}
+
               {isHod && pr.status === 'pending' && <DecisionPanel pr={pr} busy={busy} act={act} />}
               {isHod && ['approved', 'rfq_sent'].includes(pr.status) && <RfqPanel pr={pr} busy={busy} act={act} />}
               {pr.quote_submissions?.length > 0 && <QuotesPanel pr={pr} isHod={isHod} busy={busy} act={act} />}
 
+              {cancelledWos.length > 0 && (
+                <ul className="space-y-1.5">
+                  {cancelledWos.map((w) => (
+                    <li key={w.wo_id} className="text-xs rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-600">
+                      <Ban className="inline w-3.5 h-3.5 mr-1 -mt-0.5 text-slate-400" />
+                      <span className="font-mono font-semibold">{w.wo_number}</span> to {w.vendor?.vendor_name}{' '}
+                      {w.cancelled_by === 'vendor' ? 'was declined by the vendor' : 'was cancelled'}
+                      {w.cancelled_at ? ` on ${fmtDate(w.cancelled_at)}` : ''}{w.cancel_reason ? `: ${w.cancel_reason}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
               {wo && (
                 <section className="space-y-3">
-                  <SectionTitle aside={<Link to={`/work-orders/${wo.wo_id}/print`} target="_blank" className="inline-flex items-center gap-1 text-xs text-brand-600 hover:underline"><Printer className="w-3.5 h-3.5" /> Print work order</Link>}>
+                  <SectionTitle aside={(
+                    <span className="inline-flex items-center gap-3">
+                      {canCancelWo && (
+                        <button type="button" onClick={() => { setCancelNext('requote'); setDialog({ kind: 'cancel-wo' }); }} className="inline-flex items-center gap-1 text-xs text-red-600 hover:underline">
+                          <Ban className="w-3.5 h-3.5" /> Cancel work order
+                        </button>
+                      )}
+                      <Link to={`/work-orders/${wo.wo_id}/print`} target="_blank" className="inline-flex items-center gap-1 text-xs text-brand-600 hover:underline"><Printer className="w-3.5 h-3.5" /> Print work order</Link>
+                    </span>
+                  )}>
                     Work order
                   </SectionTitle>
+                  {wo.status === 'cancelled' && (
+                    <p className="text-sm rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-slate-700">
+                      This work order was {wo.cancelled_by === 'vendor' ? 'declined by the vendor' : 'cancelled'}{wo.cancelled_at ? ` on ${fmtDate(wo.cancelled_at)}` : ''}{wo.cancel_reason ? `: ${wo.cancel_reason}` : ''}. The request is closed.
+                    </p>
+                  )}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 rounded-xl border border-slate-200 bg-surface p-3.5">
                     <KV label="Number" value={wo.wo_number} mono />
                     <KV label="Vendor" value={wo.vendor?.vendor_name} />
-                    <KV label="Amount" value={fmtINR(wo.agreed_price)} />
+                    {wo.agreed_price != null && <KV label="Amount" value={fmtINR(wo.agreed_price)} />}
                     <KV label="Deliver by" value={fmtDate(wo.delivery_deadline)} />
                   </div>
                   {wo.terms && <p className="text-xs text-slate-500">Terms: {wo.terms}</p>}
@@ -106,6 +172,14 @@ export default function RequestDetail({ requestId, open, onClose, onChanged }) {
                             <Link to={`/goods-review?id=${s.shipment_id}`} className="inline-flex items-center gap-1 rounded-lg bg-teal-600 text-white px-2.5 h-7 text-xs font-medium hover:bg-teal-700">
                               <ClipboardCheck className="w-3.5 h-3.5" /> Review goods
                             </Link>
+                          )}
+                          {s.status === 'bill_returned' && (
+                            <span className="text-xs text-red-700">Sent back by accounts{s.bill_return_reason ? `: ${s.bill_return_reason}` : ''}</span>
+                          )}
+                          {isHod && s.status === 'bill_returned' && (
+                            <Button size="xs" variant="secondary" icon={Send} onClick={() => setDialog({ kind: 'resend-bill', shipment: s })}>
+                              Resend to accountant
+                            </Button>
                           )}
                         </>
                       }
@@ -155,6 +229,55 @@ export default function RequestDetail({ requestId, open, onClose, onChanged }) {
         </div>
       )}
       {!pr && error && <ErrorNote>{error}</ErrorNote>}
+
+      <ReasonModal
+        open={dialog?.kind === 'withdraw'}
+        onClose={() => setDialog(null)}
+        icon={Undo2}
+        title={`Withdraw ${pr?.pr_number || 'request'}?`}
+        description={pr?.status === 'rfq_sent' ? 'The vendors you were waiting on are told the RFQ is cancelled. This cannot be undone.' : 'Your HOD is told. This cannot be undone; raise a new request if you need it later.'}
+        label="Reason"
+        required={false}
+        placeholder="Optional, e.g. no longer needed"
+        confirmText="Withdraw request"
+        onSubmit={(reason) => post(() => api.post(`/purchase-requests/${pr.request_id}/withdraw`, { reason }))}
+      />
+      <ReasonModal
+        open={dialog?.kind === 'cancel-wo'}
+        onClose={() => setDialog(null)}
+        icon={Ban}
+        title={`Cancel ${wo?.wo_number || 'work order'}?`}
+        description={`${wo?.vendor?.vendor_name || 'The vendor'} is told not to deliver. Invoices and gate passes not yet through the gate are cancelled.`}
+        label="Reason"
+        placeholder="Shown to the vendor"
+        confirmText="Cancel work order"
+        onSubmit={(reason) => post(() => api.post(`/work-orders/${wo.wo_id}/cancel`, { reason, next: cancelNext }))}
+      >
+        <Field label="Then">
+          <Segmented
+            value={cancelNext}
+            onChange={setCancelNext}
+            options={[{ value: 'requote', label: 'Pick another vendor' }, { value: 'close', label: 'Close the request' }]}
+          />
+        </Field>
+        <p className="text-xs text-slate-500">
+          {cancelNext === 'requote'
+            ? 'The other quotations are opened again so you can select one, or extend the RFQ and invite more vendors.'
+            : 'The request is closed. The faculty member can raise a new one if it is still needed.'}
+        </p>
+      </ReasonModal>
+      <ReasonModal
+        open={dialog?.kind === 'resend-bill'}
+        onClose={() => setDialog(null)}
+        icon={Send}
+        tone="primary"
+        title={`Resend ${dialog?.shipment?.shipment_number || 'bill'} to the accountant`}
+        description={dialog?.shipment?.bill_return_reason ? `It was sent back because: ${dialog.shipment.bill_return_reason}` : undefined}
+        label="Note for the accountant"
+        placeholder="e.g. Spoke to the vendor; the GST number is on page 2"
+        confirmText="Resend"
+        onSubmit={(note) => post(() => api.post(`/shipments/${dialog.shipment.shipment_id}/resend-bill`, { note }))}
+      />
     </Modal>
   );
 }
@@ -244,16 +367,19 @@ function QuotesPanel({ pr, isHod, busy, act }) {
   const open = pr.status === 'rfq_sent';
   const closed = pr.rfq_closes_at && new Date(pr.rfq_closes_at) <= new Date();
   const allIn = pr.vendor_rfqs?.length > 0 && pr.vendor_rfqs.every((r) => subs.some((s) => s.vendor_id === r.vendor_id));
-  const canSelect = isHod && open && (closed || allIn || !pr.rfq_closes_at);
+  // The HOD may pick a winner anytime; picking early closes the RFQ for the others.
+  const canSelect = isHod && open;
+  const waiting = (pr.vendor_rfqs || []).filter((r) => !subs.some((s) => s.vendor_id === r.vendor_id)).length;
+  const early = open && !closed && !allIn;
 
-  const live = subs.filter((s) => s.status !== 'rejected');
+  const live = subs.filter((s) => !['rejected', 'cancelled'].includes(s.status));
   const lowest = Math.min(...live.map((s) => Number(s.total_price)));
   const fastest = Math.min(...live.filter((s) => s.expected_delivery).map((s) => new Date(s.expected_delivery).getTime()));
   const price = (s, itemId) => s.items?.find((x) => x.request_item_id === itemId)?.unit_price;
 
   return (
     <section className="space-y-3">
-      <SectionTitle aside={open && !canSelect && isHod ? <span className="text-xs text-slate-500 inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Select after {fmtDateTime(pr.rfq_closes_at)} or once all vendors reply</span> : null}>
+      <SectionTitle aside={isHod && early && pr.rfq_closes_at ? <span className="text-xs text-slate-500 inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> Open until {fmtDateTime(pr.rfq_closes_at)}</span> : null}>
         Quotations ({subs.length})
       </SectionTitle>
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-surface">
@@ -269,10 +395,11 @@ function QuotesPanel({ pr, isHod, busy, act }) {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {subs.map((s) => {
-              const isLow = s.status !== 'rejected' && Number(s.total_price) === lowest;
-              const isFast = s.expected_delivery && new Date(s.expected_delivery).getTime() === fastest;
+              const out = ['rejected', 'cancelled'].includes(s.status);
+              const isLow = !out && Number(s.total_price) === lowest;
+              const isFast = !out && s.expected_delivery && new Date(s.expected_delivery).getTime() === fastest;
               return (
-                <tr key={s.submission_id} className={cn(s.status === 'selected' && 'bg-emerald-50/60', s.status === 'rejected' && 'opacity-60')}>
+                <tr key={s.submission_id} className={cn(s.status === 'selected' && 'bg-emerald-50/60', out && 'opacity-60')}>
                   <td className="px-3 py-2.5">
                     <p className="font-medium text-slate-800">{s.vendor?.vendor_name}</p>
                     <div className="flex flex-wrap gap-1 mt-1">
@@ -312,6 +439,12 @@ function QuotesPanel({ pr, isHod, busy, act }) {
             Issue the work order to <b>{choosing.vendor?.vendor_name}</b> for <b>{fmtINR(choosing.total_price)}</b>, delivery by <b>{fmtDate(choosing.expected_delivery)}</b>.
             Other vendors will be told their quote was not selected.
           </p>
+          {early && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              The RFQ is still open{waiting ? ` and ${waiting} invited vendor${waiting > 1 ? 's have' : ' has'} not quoted yet` : ''}.
+              Issuing now closes it, and {waiting ? 'they will be emailed that it is closed' : 'no more quotes are accepted'}.
+            </p>
+          )}
           <Field label="Terms (optional)">
             <Textarea rows={2} value={terms} onChange={(e) => setTerms(e.target.value)} placeholder="Payment terms, warranty, penalties for delay…" />
           </Field>

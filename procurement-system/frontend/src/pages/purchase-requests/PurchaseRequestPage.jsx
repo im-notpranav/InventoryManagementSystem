@@ -11,7 +11,7 @@ import {
 import { fmtDate, dataOf, errMsg, downloadCsv } from '../../lib/utils';
 import { statusMeta } from '../../lib/status';
 
-const STATUS_OPTIONS = ['pending', 'approved', 'rfq_sent', 'wo_issued', 'in_delivery', 'completed', 'rejected'];
+const STATUS_OPTIONS = ['pending', 'approved', 'rfq_sent', 'wo_issued', 'in_delivery', 'completed', 'rejected', 'withdrawn', 'cancelled'];
 const IN_PROGRESS = ['approved', 'rfq_sent', 'wo_issued', 'in_delivery'];
 const itemsText = (r) => (r.items || []).map((i) => `${i.product?.name} ×${i.quantity}`).join(', ');
 
@@ -28,6 +28,7 @@ export default function PurchaseRequestPage() {
   const [statusFilter, setStatusFilter] = useState(location.state?.status || 'all');
   const [createOpen, setCreateOpen] = useState(!!location.state?.create);
   const [prefill, setPrefill] = useState(location.state?.prefill || null);
+  const [editing, setEditing] = useState(null); // request being edited / resubmitted
   const openId = params.get('id');
 
   // Dashboard / assistant hand-offs arrive as router state: { create, prefill, status }.
@@ -133,39 +134,56 @@ export default function PurchaseRequestPage() {
       />
 
       <CreateRequestModal
-        open={createOpen}
+        open={createOpen || !!editing}
         prefill={prefill}
-        onClose={() => { setCreateOpen(false); setPrefill(null); }}
+        editing={editing}
+        onClose={() => { setCreateOpen(false); setPrefill(null); setEditing(null); }}
         products={products}
-        onCreated={() => { setCreateOpen(false); setPrefill(null); load(); }}
+        onCreated={(saved) => {
+          setCreateOpen(false); setPrefill(null);
+          if (editing && saved) openDetail(saved);
+          setEditing(null);
+          load();
+        }}
       />
-      <RequestDetail requestId={openId} open={!!openId} onClose={closeDetail} onChanged={load} />
+      <RequestDetail requestId={openId} open={!!openId} onClose={closeDetail} onChanged={load} onEdit={(pr) => { closeDetail(); setEditing(pr); }} />
     </div>
   );
 }
 
 const blankItem = () => ({ key: Math.random().toString(36).slice(2), product_id: '', name: '', unit: 'piece', quantity: '1', notes: '', isNew: false });
 
-function CreateRequestModal({ open, prefill, onClose, products, onCreated }) {
+// New request, or (editing = the request) change a pending one / fix a rejected one and resubmit.
+function CreateRequestModal({ open, prefill, editing, onClose, products, onCreated }) {
   const toast = useToast();
   const [items, setItems] = useState([blankItem()]);
   const [requiredDate, setRequiredDate] = useState('');
   const [letter, setLetter] = useState(null);
+  const [comments, setComments] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const resubmit = editing?.status === 'rejected';
 
   useEffect(() => {
     if (!open) return;
-    const first = blankItem();
-    if (prefill?.product_id) {
-      first.product_id = String(prefill.product_id);
-      first.quantity = String(prefill.quantity || 1);
+    if (editing) {
+      setItems((editing.items || []).map((i) => ({ ...blankItem(), product_id: String(i.product_id), quantity: String(i.quantity), notes: i.notes || '' })));
+      const today = new Date().toISOString().slice(0, 10);
+      const was = editing.required_date ? String(editing.required_date).slice(0, 10) : '';
+      setRequiredDate(was && was >= today ? was : '');
+    } else {
+      const first = blankItem();
+      if (prefill?.product_id) {
+        first.product_id = String(prefill.product_id);
+        first.quantity = String(prefill.quantity || 1);
+      }
+      setItems([first]);
+      setRequiredDate('');
     }
-    setItems([first]);
-    setRequiredDate('');
     setLetter(null);
+    setComments('');
     setError('');
-  }, [open, prefill]);
+  }, [open, prefill, editing]);
 
   const set = (key, patch) => setItems((list) => list.map((i) => (i.key === key ? { ...i, ...patch } : i)));
   const active = products.filter((p) => p.is_active !== false);
@@ -173,25 +191,28 @@ function CreateRequestModal({ open, prefill, onClose, products, onCreated }) {
   const submit = async (e) => {
     e.preventDefault();
     setError('');
-    if (!letter) return setError('Attach the principal’s signed letter.');
+    if (!letter && !editing?.letter_url) return setError('Attach the principal’s signed letter.');
     if (!requiredDate) return setError('Set the required-by date.');
     for (const [n, i] of items.entries()) {
       if (i.isNew ? !i.name.trim() : !i.product_id) return setError(`Item ${n + 1}: pick a product or enter a new one.`);
       if (!(parseInt(i.quantity, 10) >= 1)) return setError(`Item ${n + 1}: quantity must be at least 1.`);
     }
     const fd = new FormData();
-    fd.append('letter', letter);
+    if (letter) fd.append('letter', letter);
     fd.append('required_date', requiredDate);
     fd.append('items', JSON.stringify(items.map((i) => ({
       ...(i.isNew ? { new_product: { name: i.name.trim(), unit: i.unit.trim() || 'piece' } } : { product_id: Number(i.product_id) }),
       quantity: Number(i.quantity),
       notes: i.notes.trim() || undefined,
     }))));
+    if (editing && comments.trim()) fd.append('comments', comments.trim());
     setSaving(true);
     try {
-      const res = await api.post('/purchase-requests', fd);
-      toast.success(res.data?.message || 'Request submitted', { title: 'Sent to your HOD' });
-      onCreated();
+      const res = editing
+        ? await api.put(`/purchase-requests/${editing.request_id}`, fd)
+        : await api.post('/purchase-requests', fd);
+      toast.success(res.data?.message || 'Request submitted', { title: editing && !resubmit ? 'Saved' : 'Sent to your HOD' });
+      onCreated(dataOf(res, null));
     } catch (err) {
       setError(errMsg(err, 'Failed to submit request'));
     } finally {
@@ -205,17 +226,24 @@ function CreateRequestModal({ open, prefill, onClose, products, onCreated }) {
       onClose={onClose}
       size="xl"
       icon={ShoppingCart}
-      title="New purchase request"
-      description="Your HOD gets it immediately. Vendors only see the items and specifications."
+      title={editing ? `${resubmit ? 'Fix and resubmit' : 'Edit'} ${editing.pr_number}` : 'New purchase request'}
+      description={editing
+        ? (resubmit ? 'Change what the HOD asked for and send it again. It goes back to your HOD for approval.' : 'You can change the request until your HOD decides on it.')
+        : 'Your HOD gets it immediately. Vendors only see the items and specifications.'}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button type="submit" form="new-pr" loading={saving} icon={Send}>Submit to HOD</Button>
+          <Button type="submit" form="new-pr" loading={saving} icon={Send}>{editing ? (resubmit ? 'Resubmit to HOD' : 'Save changes') : 'Submit to HOD'}</Button>
         </>
       }
     >
       <form id="new-pr" onSubmit={submit} className="space-y-5">
         <ErrorNote>{error}</ErrorNote>
+        {resubmit && editing.admin_remarks && (
+          <p className="text-sm rounded-xl border border-red-200 bg-red-50 text-red-800 px-3.5 py-2.5">
+            <b>HOD’s reason for rejecting:</b> {editing.admin_remarks}
+          </p>
+        )}
 
         <div className="space-y-3">
           {items.map((i, n) => (
@@ -256,10 +284,15 @@ function CreateRequestModal({ open, prefill, onClose, products, onCreated }) {
           <Field label="Required by" required>
             <Input type="date" min={new Date().toISOString().slice(0, 10)} value={requiredDate} onChange={(e) => setRequiredDate(e.target.value)} />
           </Field>
-          <Field label="Principal’s signed letter" required>
-            <FileDrop file={letter} onChange={setLetter} accept=".pdf,.jpg,.jpeg,.png" label="Upload the letter (PDF or photo)" compact />
+          <Field label="Principal’s signed letter" required={!editing?.letter_url} hint={editing?.letter_url ? 'Leave empty to keep the letter you uploaded before.' : undefined}>
+            <FileDrop file={letter} onChange={setLetter} accept=".pdf,.jpg,.jpeg,.png" label={editing?.letter_url ? 'Upload a new letter (optional)' : 'Upload the letter (PDF or photo)'} compact />
           </Field>
         </div>
+        {resubmit && (
+          <Field label="What did you change?" hint="Optional. Your HOD sees this with the resubmitted request.">
+            <Input value={comments} onChange={(e) => setComments(e.target.value)} placeholder="e.g. Reduced the quantity to 10 as suggested" />
+          </Field>
+        )}
         <p className="text-xs text-slate-500 flex items-center gap-1.5"><FileSignature className="w-3.5 h-3.5" /> The letter is your justification — no other cost or budget fields are needed.</p>
       </form>
     </Modal>

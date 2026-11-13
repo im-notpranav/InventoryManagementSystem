@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PackageCheck, ClipboardCheck, History, Inbox, CheckCircle2, XCircle, ShieldCheck } from 'lucide-react';
 import api from '../../api/axios';
+import { useAuth } from '../../context/AuthContext';
 import { ShipmentCard, ErrorNote, DeptBadge } from '../../components/order/OrderParts';
 import { PageHeader, StatCard, DataTable, StatusBadge, Button, Modal, Field, Input, Select, Textarea, Tabs, useToast } from '../../components/ui';
 import { fmtDate, fmtDateTime, fmtINR, dataOf, errMsg } from '../../lib/utils';
@@ -89,6 +90,7 @@ export default function GoodsReview() {
 }
 
 function ReviewModal({ shipment: s, open, onClose, onDone }) {
+  const { canSeePrices } = useAuth();
   const toast = useToast();
   const [accepted, setAccepted] = useState({});
   const [warranty, setWarranty] = useState({}); // { [shipment_item_id]: { months, serials } }
@@ -169,7 +171,7 @@ function ReviewModal({ shipment: s, open, onClose, onDone }) {
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-slate-800">{i.request_item?.product?.name}</p>
                   <p className="text-xs text-slate-500">
-                    {i.qty_shipped} delivered · {fmtINR(i.unit_price, { decimals: true })} each
+                    {i.qty_shipped} delivered{canSeePrices && ` · ${fmtINR(i.unit_price, { decimals: true })} each`}
                     {rejected > 0 && <span className="text-red-600"> · {rejected} rejected</span>}
                   </p>
                 </div>
@@ -228,10 +230,12 @@ function ReviewModal({ shipment: s, open, onClose, onDone }) {
         >
           <Textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder={anyRejected ? 'e.g. 2 monitors arrived with cracked screens' : ''} />
         </Field>
-        <div className="rounded-xl px-3.5 py-2.5 text-sm flex justify-between bg-slate-50 border border-slate-200">
-          <span className="text-slate-600">Amount sent to billing</span>
-          <span className="font-semibold tabular text-slate-900">{fmtINR(billable, { decimals: true })}</span>
-        </div>
+        {canSeePrices && (
+          <div className="rounded-xl px-3.5 py-2.5 text-sm flex justify-between bg-slate-50 border border-slate-200">
+            <span className="text-slate-600">Amount sent to billing</span>
+            <span className="font-semibold tabular text-slate-900">{fmtINR(billable, { decimals: true })}</span>
+          </div>
+        )}
       </div>
     </Modal>
   );

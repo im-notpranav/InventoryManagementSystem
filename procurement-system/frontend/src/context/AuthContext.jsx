@@ -98,6 +98,8 @@ export function AuthProvider({ children }) {
     isVendor: user?.role === 'Vendor',
     isWatchman: user?.role === 'Watchman',
     isAccountant: user?.role === 'Accountant',
+    // Faculty never see prices; the API strips them too (hidePrices.middleware.js).
+    canSeePrices: Boolean(user) && user.role !== 'Department User',
     user_id: user?.user_id ?? null,
     vendor_id: user?.vendor_id ?? null,
   };

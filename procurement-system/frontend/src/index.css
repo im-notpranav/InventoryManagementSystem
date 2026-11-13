@@ -328,7 +328,7 @@
   main { padding: 0 !important; }
 }
 
-/* Liquid theme switch (see src/lib/theme.js) */
+/* Circular theme switch (see src/lib/theme.js) */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;

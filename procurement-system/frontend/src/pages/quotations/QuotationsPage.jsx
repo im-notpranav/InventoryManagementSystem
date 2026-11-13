@@ -11,7 +11,6 @@ import { fmtDate, dataOf } from '../../lib/utils';
 
 const itemsText = (r) => (r.items || []).map((i) => `${i.product?.name} ×${i.quantity}`).join(', ');
 const isClosed = (r) => r.rfq_closes_at && new Date(r.rfq_closes_at) <= new Date();
-const allQuoted = (r) => r._count?.vendor_rfqs > 0 && r._count.quote_submissions >= r._count.vendor_rfqs;
 
 export default function QuotationsPage() {
   const [params, setParams] = useSearchParams();
@@ -36,8 +35,9 @@ export default function QuotationsPage() {
     const sent = rows.filter((r) => r.status === 'rfq_sent');
     return {
       to_send: rows.filter((r) => r.status === 'approved'),
-      open: sent.filter((r) => !isClosed(r) && !allQuoted(r)),
-      ready: sent.filter((r) => isClosed(r) || allQuoted(r)),
+      // The HOD can select as soon as one quote is in (picking early closes the RFQ).
+      open: sent.filter((r) => !(r._count?.quote_submissions > 0)),
+      ready: sent.filter((r) => r._count?.quote_submissions > 0),
     };
   }, [rows]);
 
@@ -64,7 +64,7 @@ export default function QuotationsPage() {
   const empty = {
     to_send: ['No approved requests waiting', 'Approve a request to start the quotation stage.'],
     open: ['No RFQs collecting quotes', 'Requests appear here after you send them to vendors.'],
-    ready: ['Nothing ready to select', 'A request is ready once its closing date passes or every invited vendor has quoted.'],
+    ready: ['Nothing ready to select', 'A request is ready as soon as one vendor has quoted.'],
   }[tab];
 
   return (

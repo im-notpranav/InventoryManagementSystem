@@ -66,7 +66,7 @@ function ReminderSchedule({ end, last }) {
 }
 
 export default function Warranties() {
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, canSeePrices } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
   const [params, setParams] = useSearchParams();
@@ -206,9 +206,9 @@ export default function Warranties() {
         </div>
       </div>
     ) },
-    { key: 'cost', header: 'Cost', hideBelow: 'md', sortValue: (s) => s.annual_cost ?? -1, render: (s) => (s.cost == null ? <span className="text-slate-400">—</span> : (
+    ...(canSeePrices ? [{ key: 'cost', header: 'Cost', hideBelow: 'md', sortValue: (s) => s.annual_cost ?? -1, render: (s) => (s.cost == null ? <span className="text-slate-400">—</span> : (
       <div><p className="text-sm tabular text-slate-800">{fmtINR(s.cost)}</p><p className="text-[11px] text-slate-400">{cycleLabel(s.billing_cycle).toLowerCase()}{s.seats ? ` · ${s.seats} seats` : ''}</p></div>
-    )) },
+    )) }] : []),
     ...(superAdmin ? [{ key: 'department', header: 'Dept', hideBelow: 'lg', render: (s) => <DeptBadge department={s.department} /> }] : []),
     { key: 'days_remaining', header: 'Renews in', sortValue: (s) => s.days_remaining ?? 9e9, render: (s) => <DaysCell days={s.days_remaining} start={s.start_date} end={s.expiry_date} /> },
     { key: 'auto_renew', header: 'Auto-renew', hideBelow: 'lg', render: (s) => <Badge tone={s.auto_renew ? 'emerald' : 'slate'} dot={s.auto_renew}>{s.auto_renew ? 'On' : 'Off'}</Badge> },
@@ -278,7 +278,9 @@ export default function Warranties() {
         ) : (
           <>
             <StatCard index={0} loading={loading} label="Subscriptions" value={subs.length} icon={Repeat} tone="violet" active={status === 'all'} onClick={() => setStatus('all')} />
-            <StatCard index={1} loading={loading} label="Yearly spend" value={Math.round(stats.s.annual)} prefix="₹" icon={IndianRupee} tone="emerald" hint="Active subscriptions" />
+            {canSeePrices
+              ? <StatCard index={1} loading={loading} label="Yearly spend" value={Math.round(stats.s.annual)} prefix="₹" icon={IndianRupee} tone="emerald" hint="Active subscriptions" />
+              : <StatCard index={1} loading={loading} label="Active" value={subs.filter((x) => x.status === 'active').length} icon={ShieldCheck} tone="emerald" active={status === 'active'} onClick={() => setStatus('active')} />}
             <StatCard index={2} loading={loading} label="Renewing ≤ 30 days" value={stats.s.soon} icon={CalendarClock} tone="amber" active={status === 'expiring_soon'} onClick={() => setStatus('expiring_soon')} />
             <StatCard index={3} loading={loading} label="Lapsed" value={stats.s.expired} icon={ShieldX} tone="red" active={status === 'expired'} onClick={() => setStatus('expired')} />
           </>
@@ -365,8 +367,8 @@ function DetailModal({ kind, record: r, onClose, editable, onEdit, onRenew, onDe
             </>
           ) : (
             <>
-              <KV label="Cost" value={r.cost != null ? `${fmtINR(r.cost)} / ${cycleLabel(r.billing_cycle).toLowerCase()}` : '—'} />
-              <KV label="Per year" value={r.annual_cost != null && r.billing_cycle !== 'one_time' ? fmtINR(r.annual_cost) : '—'} />
+              {r.cost !== undefined && <KV label="Cost" value={r.cost != null ? `${fmtINR(r.cost)} / ${cycleLabel(r.billing_cycle).toLowerCase()}` : '—'} />}
+              {r.annual_cost !== undefined && <KV label="Per year" value={r.annual_cost != null && r.billing_cycle !== 'one_time' ? fmtINR(r.annual_cost) : '—'} />}
               <KV label="Seats" value={r.seats ? <span className="inline-flex items-center gap-1"><UsersIcon className="w-3.5 h-3.5 text-slate-400" />{r.seats}</span> : '—'} />
               <KV label="Started" value={fmtDate(r.start_date)} />
               <KV label={r.billing_cycle === 'one_time' ? 'Valid until' : 'Next renewal'} value={fmtDate(r.expiry_date)} />

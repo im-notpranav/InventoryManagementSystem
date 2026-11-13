@@ -69,8 +69,9 @@ async function loadForManage(req, res) {
   return pr;
 }
 
-// ── GET / — list (faculty: own, HOD: own department) ─────────
-router.get('/', requireAuth, async (req, res, next) => {
+// ── GET / — list (faculty: own, HOD: own department, accountant: all) ──
+// Vendors and the watchman never list requests: they see their own RFQs / deliveries elsewhere.
+router.get('/', requireAuth, requireRole('Department User', 'Admin', 'Accountant'), async (req, res, next) => {
   try {
     const where = { ...requestScope(req.user) };
     if (req.query.status) where.status = { in: String(req.query.status).split(',') };

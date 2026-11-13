@@ -1,7 +1,6 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const path = require('path');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 
@@ -55,7 +54,7 @@ app.use('/api/', apiLimiter);
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Uploads are NOT public: they are served by GET /api/files/:name after an access check.
 
 app.use('/api', routes);
 

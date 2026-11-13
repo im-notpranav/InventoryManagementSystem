@@ -158,10 +158,19 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
     const woNumber = await generateWONumber(pr.user?.department);
 
     const wo = await prisma.$transaction(async (tx) => {
-      await tx.vendorQuoteSubmission.update({
-        where: { submission_id: sub.submission_id },
+      // Claim the request first. The guarded update locks the row, so a second select
+      // (double click, another quote in a second tab) waits, then finds the request no
+      // longer 'rfq_sent' and stops: one request gets exactly one work order.
+      const claimed = await tx.purchaseRequest.updateMany({
+        where: { request_id: pr.request_id, status: 'rfq_sent' },
+        data: { status: 'wo_issued', ...(isClosed(pr) ? {} : { rfq_closes_at: now }) },
+      });
+      if (claimed.count === 0) throw Object.assign(new Error('A vendor was already chosen for this request'), { status: 409 });
+      const picked = await tx.vendorQuoteSubmission.updateMany({
+        where: { submission_id: sub.submission_id, status: 'pending' },
         data: { status: 'selected', reviewed_at: now, reviewed_by: req.user.user_id },
       });
+      if (picked.count === 0) throw Object.assign(new Error('This quotation is no longer open'), { status: 409 });
       await tx.vendorQuoteSubmission.updateMany({
         where: { request_id: pr.request_id, submission_id: { not: sub.submission_id }, status: 'pending' },
         data: { status: 'rejected', admin_remarks: 'Another quotation was selected', reviewed_at: now, reviewed_by: req.user.user_id },
@@ -178,10 +187,6 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
           terms,
           status: 'issued',
         },
-      });
-      await tx.purchaseRequest.update({
-        where: { request_id: pr.request_id },
-        data: { status: 'wo_issued', ...(isClosed(pr) ? {} : { rfq_closes_at: now }) },
       });
       return created;
     });
@@ -241,7 +246,10 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
     });
 
     return ok(res, wo, `Work order ${wo.wo_number} issued to ${sub.vendor.vendor_name}`);
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 module.exports = router;

@@ -17,6 +17,10 @@ const { parseId, parseDate, text, departmentFor, canEdit, appendNote } = require
 
 const router = express.Router();
 
+// Internal staff only. Vendors and the watchman must not read stock, warranties,
+// subscriptions or the catalogue (it holds internal prices and every department's data).
+const STAFF_ROLES = ['Admin', 'Department User', 'Accountant'];
+
 const INCLUDE = {
   product: { select: { product_id: true, name: true, sku: true } },
   vendor: { select: { vendor_id: true, vendor_name: true, email: true, phone: true } },
@@ -55,7 +59,7 @@ function readBody(body, partial) {
   return { data, errors };
 }
 
-router.get('/', requireAuth, async (req, res, next) => {
+router.get('/', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const rows = await prisma.warranty.findMany({
       where: inventoryScope(req.user, req.query.department),
@@ -66,7 +70,7 @@ router.get('/', requireAuth, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.get('/expiring', requireAuth, async (req, res, next) => {
+router.get('/expiring', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const horizon = new Date();
     horizon.setDate(horizon.getDate() + 31);

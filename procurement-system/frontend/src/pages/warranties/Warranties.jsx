@@ -17,7 +17,8 @@ import {
 } from '../../components/ui';
 import { DeptBadge } from '../../components/order/OrderParts';
 import { DEPARTMENTS, isSuperAdmin } from '../../lib/departments';
-import { fmtDate, fmtINR, dataOf, errMsg, cn, fileUrl } from '../../lib/utils';
+import { fmtDate, fmtINR, dataOf, errMsg, cn } from '../../lib/utils';
+import { fileLinkProps } from '../../lib/files';
 import { WarrantyForm, SubscriptionForm, RenewDialog, CYCLES } from './TrackerForms';
 
 const STAGES = [30, 7, 1, 0];
@@ -328,7 +329,7 @@ function DetailModal({ kind, record: r, onClose, editable, onEdit, onRenew, onDe
   if (!r) return null;
   const isW = kind === 'warranty';
   const end = isW ? r.end_date : r.expiry_date;
-  const doc = r.document_url ? fileUrl(r.document_url) : null;
+  const doc = Boolean(r.document_url);
   const left = r.days_remaining;
   return (
     <Modal
@@ -386,7 +387,7 @@ function DetailModal({ kind, record: r, onClose, editable, onEdit, onRenew, onDe
           <div className="space-y-2">
             {r.notes && <p className="text-sm text-slate-600 whitespace-pre-line">{r.notes}</p>}
             {doc && (
-              <a href={doc} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:underline">
+              <a {...fileLinkProps(r.document_url)} className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:underline">
                 <FileText className="w-4 h-4" /> {isW ? 'Warranty card / invoice' : 'Invoice / licence document'}
               </a>
             )}

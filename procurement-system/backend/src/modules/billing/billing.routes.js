@@ -268,7 +268,7 @@ router.post('/:id/pay', requireAuth, requireRole('Accountant'), async (req, res,
     if (!sh) return fail(res, 'Bill not found', 404);
     if (sh.status !== 'bill_approved') return fail(res, 'Approve the bill before recording payment', 400);
 
-    const { balance, paid_total: paidBefore } = withTotals(sh);
+    const { balance } = withTotals(sh);
     if (balance <= 0) return fail(res, 'This bill is already fully paid', 400);
     const amount = req.body.amount == null || req.body.amount === '' ? balance : round2(parseFloat(req.body.amount));
     if (!Number.isFinite(amount) || amount <= 0) return fail(res, 'Enter an amount greater than 0', 400);
@@ -282,8 +282,23 @@ router.post('/:id/pay', requireAuth, requireRole('Accountant'), async (req, res,
     const ref = String(req.body.payment_ref || '').trim();
     if (mode !== 'Cash' && !ref) return fail(res, 'Transaction / cheque reference is required', 400);
 
-    const fullyPaid = round2(paidBefore + amount) >= round2(Number(sh.billable_amount || 0)) - 0.005;
     const updated = await prisma.$transaction(async (tx) => {
+      // Lock the bill row, then re-check the balance from the payments saved so far.
+      // A second submit (double click, second tab) waits here and then sees the first
+      // payment, so a bill can never be paid more than its amount.
+      const locked = await tx.$queryRaw`
+        SELECT shipment_id FROM "Shipment"
+        WHERE shipment_id = ${id} AND status = 'bill_approved'
+        FOR UPDATE`;
+      if (!locked.length) throw Object.assign(new Error('This bill is no longer waiting for payment'), { status: 409 });
+      const agg = await tx.payment.aggregate({ where: { shipment_id: id }, _sum: { amount: true } });
+      const paidNow = round2(Number(agg._sum.amount || 0));
+      const balanceNow = round2(Math.max(0, Number(sh.billable_amount || 0) - paidNow));
+      if (amount > balanceNow + 0.005) {
+        throw Object.assign(new Error(`Another payment was just recorded. The balance is now ${inr(balanceNow)}`), { status: 409 });
+      }
+      const fullyPaid = round2(paidNow + amount) >= round2(Number(sh.billable_amount || 0)) - 0.005;
+
       await tx.payment.create({
         data: { shipment_id: id, amount, paid_on: date, mode, ref: ref || null, paid_by: req.user.user_id },
       });
@@ -298,6 +313,7 @@ router.post('/:id/pay', requireAuth, requireRole('Accountant'), async (req, res,
       });
     });
     const after = withTotals(updated);
+    const fullyPaid = updated.status === 'paid';
 
     const v = sh.wo.vendor;
     notify([{ user_id: v.user_id || undefined, email: v.email }], {
@@ -322,7 +338,10 @@ router.post('/:id/pay', requireAuth, requireRole('Accountant'), async (req, res,
     });
 
     return ok(res, after, fullyPaid ? 'Payment recorded — bill fully paid' : `Part payment recorded — balance ${inr(after.balance)}`);
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 module.exports = router;

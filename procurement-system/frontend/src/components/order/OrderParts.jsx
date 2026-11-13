@@ -1,7 +1,8 @@
 // Small shared pieces for the order cycle (request → quote → work order → shipment → billing).
 import { FileText, ExternalLink, ShieldCheck, ShieldAlert, Truck, Package } from 'lucide-react';
 import { Badge, StatusBadge, KV } from '../ui';
-import { fileUrl, fmtDate, fmtDateTime, fmtINR, cn } from '../../lib/utils';
+import { fmtDate, fmtDateTime, fmtINR, cn } from '../../lib/utils';
+import { fileLinkProps } from '../../lib/files';
 import { useContext } from 'react';
 import AuthContext from '../../context/AuthContext';
 
@@ -12,9 +13,7 @@ export function DocLink({ url, label }) {
   if (!url) return null;
   return (
     <a
-      href={fileUrl(url)}
-      target="_blank"
-      rel="noreferrer"
+      {...fileLinkProps(url)}
       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-surface px-3 py-1.5 text-xs font-medium text-brand-700 hover:bg-brand-50"
     >
       <FileText className="w-3.5 h-3.5" /> {label} <ExternalLink className="w-3 h-3 opacity-60" />
@@ -73,7 +72,7 @@ export function GateHistory({ checks = [] }) {
             </span>
             {c.reason ? ` — ${c.reason}` : ''} · {fmtDateTime(c.checked_at)}
             {c.checker?.name ? ` · ${c.checker.name}` : ''}
-            {c.photo_url && <> · <a className="text-brand-600 hover:underline" href={fileUrl(c.photo_url)} target="_blank" rel="noreferrer">photo</a></>}
+            {c.photo_url && <> · <a className="text-brand-600 hover:underline" {...fileLinkProps(c.photo_url)}>photo</a></>}
           </span>
         </li>
       ))}

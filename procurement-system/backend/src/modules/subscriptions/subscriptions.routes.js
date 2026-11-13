@@ -18,6 +18,10 @@ const { parseId, parseDate, text, departmentFor, canEdit, appendNote } = require
 
 const router = express.Router();
 
+// Internal staff only. Vendors and the watchman must not read stock, warranties,
+// subscriptions or the catalogue (it holds internal prices and every department's data).
+const STAFF_ROLES = ['Admin', 'Department User', 'Accountant'];
+
 const remindSoon = (s) => remindSubscription(s).catch((e) => console.warn('[TRACKER]', e.message));
 
 const bool = (v) => v === true || v === 'true' || v === '1' || v === 'on';
@@ -63,7 +67,7 @@ function readBody(body, partial) {
   return { data, errors };
 }
 
-router.get('/', requireAuth, async (req, res, next) => {
+router.get('/', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const rows = await prisma.subscription.findMany({
       where: inventoryScope(req.user, req.query.department),

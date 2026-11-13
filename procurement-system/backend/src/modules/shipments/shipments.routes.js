@@ -376,6 +376,18 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
     // Accepted goods become stock of the requesting department.
     const stockDept = normalizeDepartment(sh.wo.request.user?.department) || DEFAULT_DEPARTMENT;
     await prisma.$transaction(async (tx) => {
+      // Claim the delivery first. The guarded update locks the row, so a second submit
+      // (double click, second tab) waits, then finds it no longer 'received' and stops:
+      // stock and warranties are added only once.
+      const claimed = await tx.shipment.updateMany({
+        where: { shipment_id: id, status: 'received' },
+        data: {
+          status, reviewed_by: req.user.user_id, reviewed_at: new Date(),
+          review_remarks: remarks, billable_amount: billable,
+        },
+      });
+      if (claimed.count === 0) throw Object.assign(new Error('This delivery was already reviewed'), { status: 409 });
+
       for (const { si, accepted } of lines) {
         await tx.shipmentItem.update({ where: { shipment_item_id: si.shipment_item_id }, data: { qty_accepted: accepted } });
         if (accepted > 0) {
@@ -406,13 +418,6 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
         if (rest > 0) rows.push({ ...base, quantity: rest });
         await tx.warranty.createMany({ data: rows });
       }
-      await tx.shipment.update({
-        where: { shipment_id: id },
-        data: {
-          status, reviewed_by: req.user.user_id, reviewed_at: new Date(),
-          review_remarks: remarks, billable_amount: billable,
-        },
-      });
       await syncOrderStatus(tx, sh.wo.wo_id);
     });
 
@@ -446,7 +451,10 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
     }
 
     return ok(res, await loadShipment(id), status === 'reviewed' ? 'Review saved and sent to billing' : 'All items rejected; vendor notified');
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 module.exports = router;

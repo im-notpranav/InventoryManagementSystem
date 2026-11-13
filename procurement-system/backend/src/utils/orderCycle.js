@@ -26,7 +26,9 @@ function requestScope(user) {
   if (isHod(user) && user.department) {
     return { user: { department: { equals: user.department, mode: 'insensitive' } } };
   }
-  return {};
+  if (isHod(user) || user.role === 'Accountant') return {};
+  // Any other role (vendor, watchman, unknown) matches no request.
+  return { request_id: -1 };
 }
 
 // pr must include { user: { department } }

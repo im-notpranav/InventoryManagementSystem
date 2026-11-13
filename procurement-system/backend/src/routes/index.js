@@ -37,5 +37,7 @@ router.use('/warranties', loadRoute('../modules/warranties/warranties.routes'));
 router.use('/subscriptions', loadRoute('../modules/subscriptions/subscriptions.routes'));
 router.use('/notifications', loadRoute('../modules/notifications/notifications.routes'));
 router.use('/chatbot', loadRoute('../modules/chatbot/chatbot.routes'));
+// Uploaded documents, behind login and a per-file access check.
+router.use('/files', loadRoute('../modules/files/files.routes'));
 
 module.exports = router;

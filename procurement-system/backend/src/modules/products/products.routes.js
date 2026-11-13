@@ -5,7 +5,11 @@ const { ok, fail } = require('../../utils/response');
 
 const router = express.Router();
 
-router.get('/', requireAuth, async (req, res, next) => {
+// Internal staff only. Vendors and the watchman must not read stock, warranties,
+// subscriptions or the catalogue (it holds internal prices and every department's data).
+const STAFF_ROLES = ['Admin', 'Department User', 'Accountant'];
+
+router.get('/', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const products = await prisma.product.findMany({ include: { category: true } });
     return ok(res, products);

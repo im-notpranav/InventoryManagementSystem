@@ -11,10 +11,14 @@ const { inventoryScope, normalizeDepartment, isSuperAdmin } = require('../../uti
 
 const router = express.Router();
 
+// Internal staff only. Vendors and the watchman must not read stock, warranties,
+// subscriptions or the catalogue (it holds internal prices and every department's data).
+const STAFF_ROLES = ['Admin', 'Department User', 'Accountant'];
+
 const scoped = (req) => inventoryScope(req.user, req.query.department);
 const int = (v, d) => (v != null && v !== '' ? parseInt(v, 10) : d);
 
-router.get('/', requireAuth, async (req, res, next) => {
+router.get('/', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const data = await prisma.inventory.findMany({
       where: scoped(req),
@@ -27,7 +31,7 @@ router.get('/', requireAuth, async (req, res, next) => {
   }
 });
 
-router.get('/low-stock', requireAuth, async (req, res, next) => {
+router.get('/low-stock', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const all = await prisma.inventory.findMany({ where: scoped(req), include: { product: true } });
     return ok(res, all.filter((i) => i.quantity_available <= i.reorder_point));
@@ -36,7 +40,7 @@ router.get('/low-stock', requireAuth, async (req, res, next) => {
   }
 });
 
-router.get('/stats', requireAuth, async (req, res, next) => {
+router.get('/stats', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const all = await prisma.inventory.findMany({ where: scoped(req), include: { product: true } });
     const lowStock = all.filter((i) => i.quantity_available <= i.reorder_point);
@@ -51,7 +55,7 @@ router.get('/stats', requireAuth, async (req, res, next) => {
   }
 });
 
-router.get('/summary', requireAuth, async (req, res, next) => {
+router.get('/summary', requireAuth, requireRole(...STAFF_ROLES), async (req, res, next) => {
   try {
     const inv = await prisma.inventory.findMany({ where: scoped(req), include: { product: true } });
     let total_value = 0;

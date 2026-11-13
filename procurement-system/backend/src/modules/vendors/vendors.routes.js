@@ -8,8 +8,17 @@ const { sendWelcomeEmail } = require('../../utils/mailer');
 const router = express.Router();
 
 // GET all vendors
-router.get('/', requireAuth, async (req, res, next) => {
+// HOD and accountant: full directory. Faculty: names only (for filters).
+// Vendors and the watchman get nothing: a vendor must not see its competitors.
+router.get('/', requireAuth, requireRole('Admin', 'Accountant', 'Department User'), async (req, res, next) => {
   try {
+    if (req.user.role === 'Department User') {
+      const names = await prisma.vendor.findMany({
+        select: { vendor_id: true, vendor_name: true, company_name: true },
+        orderBy: { vendor_name: 'asc' },
+      });
+      return ok(res, names);
+    }
     const vendors = await prisma.vendor.findMany({
       include: { user: { select: { email: true, is_active: true, name: true } } },
       orderBy: { created_at: 'desc' }
@@ -18,15 +27,26 @@ router.get('/', requireAuth, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// GET single vendor
+// GET single vendor, with its quotes and work orders.
+// HOD (own department's requests only), super admin, accountant, or the vendor itself.
 router.get('/:id', requireAuth, async (req, res, next) => {
   try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) return fail(res, 'Invalid vendor ID', 400);
+    const { role, department } = req.user;
+    const self = role === 'Vendor' && req.user.vendor_id === id;
+    if (!self && !['Admin', 'Accountant'].includes(role)) return fail(res, 'Access denied', 403);
+
+    // An HOD sees only the quotes and orders of their own department's requests.
+    const deptOnly = role === 'Admin' && department
+      ? { request: { user: { department: { equals: department, mode: 'insensitive' } } } }
+      : {};
     const vendor = await prisma.vendor.findUnique({
-      where: { vendor_id: parseInt(req.params.id) },
+      where: { vendor_id: id },
       include: {
         user: { select: { email: true, is_active: true, name: true } },
-        quote_submissions: { include: { request: { include: { items: { include: { product: true } } } } } },
-        work_orders: true,
+        quote_submissions: { where: deptOnly, include: { request: { include: { items: { include: { product: true } } } } } },
+        work_orders: { where: deptOnly },
       }
     });
     if (!vendor) return fail(res, 'Vendor not found', 404);

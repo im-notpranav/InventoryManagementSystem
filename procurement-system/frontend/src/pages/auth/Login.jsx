@@ -23,7 +23,17 @@ const ROLE_OPTIONS = [
   { label: 'Accountant', email: 'accounts@mlrit.ac.in' },
 ].map((r) => ({ ...r, password: DEMO_PASSWORD }));
 
+// Login background photo. To switch or revert, change CAMPUS_PHOTO to one of the keys below.
+//   'original' = the first photo, 'garden' = wide shot with the lawn, 'front' = close-up of the entrance
+const CAMPUS_PHOTOS = {
+  original: { file: 'campus', position: 'object-[center_40%]' },
+  garden: { file: 'campus-2', position: 'object-[center_45%]' },
+  front: { file: 'campus-3', position: 'object-[center_55%]' },
+};
+const CAMPUS_PHOTO = 'original';
+
 export default function Login() {
+  const photo = CAMPUS_PHOTOS[CAMPUS_PHOTO] || CAMPUS_PHOTOS.original;
   const { login, user, loading: authLoading } = useAuth();
   const reduced = useReducedMotion();
   const from = useLocation().state?.from;
@@ -63,7 +73,9 @@ export default function Login() {
   };
 
   if (authLoading) return <FullScreenLoader />;
-  if (user) return <Navigate to={ROLE_HOMES[user.role] || '/dashboard'} replace />;
+  // Keep the page that sent the user here (a scanned gate-pass link with its ?code=):
+  // this redirect runs as soon as login() sets the user, and used to drop it.
+  if (user) return <Navigate to={returnTo || ROLE_HOMES[user.role] || '/dashboard'} replace />;
 
   const canSubmit = form.email && form.password && !loading && !success;
 
@@ -72,15 +84,16 @@ export default function Login() {
       {/* Campus photo */}
       {/* WebP (90-230 KB) instead of the 450 KB JPEG; the JPEG stays as fallback. */}
       <picture>
-        <source type="image/webp" srcSet="/brand/campus-960.webp 960w, /brand/campus.webp 1672w" sizes="100vw" />
-        <img src="/brand/campus.jpg" alt="" aria-hidden fetchpriority="high" decoding="async" className="absolute inset-0 w-full h-full object-cover object-[center_40%]" />
+        <source type="image/webp" srcSet={`/brand/${photo.file}-960.webp 960w, /brand/${photo.file}.webp 1672w`} sizes="100vw" />
+        <img src={`/brand/${photo.file}.jpg`} alt="" aria-hidden fetchpriority="high" decoding="async" className={cn('absolute inset-0 w-full h-full object-cover', photo.position)} />
       </picture>
       {/* Darken only the left side, where the logo text sits; keep the building clear. */}
       <div className="absolute inset-0 bg-[linear-gradient(90deg,rgb(8_10_12/0.72)_0%,rgb(8_10_12/0.45)_35%,rgb(8_10_12/0.12)_65%,rgb(8_10_12/0.2)_100%)]" />
 
       <ThemeToggle className="absolute top-5 right-5 z-20 !bg-surface/90" />
 
-      <div className="relative z-10 min-h-screen mx-auto max-w-[1280px] grid lg:grid-cols-[1fr_440px] items-center gap-10 px-5 sm:px-10 py-10">
+      {/* data-boot-rise: rises into place as the startup splash dissolves (index.html). */}
+      <div data-boot-rise className="relative z-10 min-h-screen mx-auto max-w-[1280px] grid lg:grid-cols-[1fr_440px] items-center gap-10 px-5 sm:px-10 py-10">
         {/* Floating logo + institute name */}
         <div className="flex flex-col items-center lg:items-start text-center lg:text-left">
           <motion.div

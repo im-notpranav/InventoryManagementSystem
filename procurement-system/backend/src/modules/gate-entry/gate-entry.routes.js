@@ -57,6 +57,21 @@ router.get('/lookup/:code', requireAuth, requireRole(...GATE_ROLES), async (req,
   } catch (err) { next(err); }
 });
 
+// ── GET /delivery/:id — open a delivery from the "expected" list ──
+// Lets the watchman tap a truck in today's list instead of typing the code.
+router.get('/delivery/:id', requireAuth, requireRole(...GATE_ROLES), async (req, res, next) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) return fail(res, 'Invalid delivery', 400);
+    const sh = await prisma.shipment.findFirst({
+      where: { shipment_id: id, status: { in: ['dispatched', 'gate_blocked'] } },
+      include: INCLUDE,
+    });
+    if (!sh) return fail(res, 'This delivery is not expected at the gate', 404);
+    return ok(res, gateView(sh));
+  } catch (err) { next(err); }
+});
+
 // ── POST /:id/check — match | mismatch ──────────────────────
 // multipart: result, reason (required on mismatch), photo (optional)
 router.post('/:id/check', requireAuth, requireRole(...GATE_ROLES), upload.single('photo'), async (req, res, next) => {

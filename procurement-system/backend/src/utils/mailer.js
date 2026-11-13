@@ -1,4 +1,6 @@
 require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
 
 const cfg = {
   host:     process.env.SMTP_HOST || 'smtp.gmail.com',
@@ -6,7 +8,7 @@ const cfg = {
   secure:   process.env.SMTP_SECURE === 'true',
   user:     process.env.SMTP_USER || '',
   pass:     process.env.SMTP_PASS || '',
-  fromName: process.env.SMTP_FROM_NAME || 'InventBot',
+  fromName: process.env.SMTP_FROM_NAME || 'MLRIT Procurement',
 };
 
 const PLACEHOLDER_PATTERNS = ['your_', 'changeme', 'placeholder', 'example', 'xxx', 'test@', '_here'];
@@ -39,63 +41,219 @@ if (!isConfigured) {
   console.warn('[MAILER] Set SMTP_USER and SMTP_PASS in backend/.env');
 }
 
+// ─── MLRIT brand (same values as the frontend theme) ──────────
+const C = {
+  green:  '#1c6740', // MLRIT logo gear
+  leaf:   '#8dc04a', // MLRIT logo arrow
+  orange: '#ed7a1d', // MLRIT wordmark
+  brand:  '#cc3d3d', // app primary (buttons)
+  ink:    '#0f172a',
+  text:   '#334155',
+  muted:  '#64748b',
+  line:   '#e2e8f0',
+  canvas: '#f7f6f3',
+};
+const FONT = "'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+
+// ─── Logo ──────────────────────────────────────────────────────
+// PNG copy of the frontend's MLRIT mark (public/brand/mlrit-mark.svg, on the white
+// disc the login page uses). Mail clients do not render SVG, and they cannot reach
+// a localhost URL, so the PNG travels inside each message as an inline (CID) part.
+const LOGO_FILE = path.join(__dirname, '..', 'assets', 'mlrit-logo.png');
+const LOGO_CID = 'mlrit-logo@mlrit-procurement';
+let logoBuffer = null;
+try {
+  logoBuffer = fs.readFileSync(LOGO_FILE);
+} catch (err) {
+  console.warn('[MAILER] Logo not found at ' + LOGO_FILE + '. Emails will use the text header only.');
+}
+
+function logoAttachment() {
+  return {
+    filename: 'mlrit-logo.png',
+    content: logoBuffer,
+    contentType: 'image/png',
+    cid: LOGO_CID,
+    contentDisposition: 'inline',
+  };
+}
+
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+// Escaped, with the writer's own line breaks kept (remarks, reasons, item lists).
+function escMultiline(v) {
+  return esc(v).replace(/\r?\n/g, '<br>');
+}
+// Only web links go into buttons, whatever the caller passes.
+function safeUrl(url) {
+  var u = String(url == null ? '' : url).trim();
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+function frontendUrl() {
+  return (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, '');
+}
+
 // ─── HTML Email Template ───────────────────────────────────────
-function baseTemplate(content) {
+// One wrapper for every email: header (logo + college name), body, footer.
+// Table layout with inline styles so it renders the same in Gmail, Outlook and phones;
+// the <style> block only tightens the padding on small screens where it is supported.
+function baseTemplate(content, opts) {
+  var preheader = (opts && opts.preheader) || '';
+  var portal = frontendUrl();
+  var logoCell = logoBuffer
+    ? '<td width="52" valign="middle" style="width:52px;padding-right:14px;">' +
+      '<img src="cid:' + LOGO_CID + '" width="52" height="52" alt="MLRIT logo" style="display:block;width:52px;height:52px;border:0;outline:none;text-decoration:none;">' +
+      '</td>'
+    : '';
   return [
-    '<!DOCTYPE html><html><head><meta charset="utf-8">',
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">',
+    '<title>MLRIT Procurement</title>',
     '<style>',
-    'body{margin:0;padding:0;background:#f8fafc;font-family:Arial,Helvetica,sans-serif}',
-    '.wrap{max-width:600px;margin:32px auto;background:#fff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0}',
-    '.header{background:linear-gradient(135deg,#1e3a5f,#2e75b6);padding:28px 32px}',
-    '.header h1{color:#fff;margin:0;font-size:22px}',
-    '.header p{color:rgba(255,255,255,0.7);margin:6px 0 0;font-size:13px}',
-    '.body{padding:32px;color:#0f172a;line-height:1.7;font-size:15px}',
-    '.body h2{margin:0 0 12px;font-size:20px;color:#0f172a}',
-    '.body p{margin:8px 0}',
-    '.footer{padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center}',
-    '.info-box{background:#f0f7ff;border:1px solid #bfdbfe;border-radius:10px;padding:18px 20px;margin:18px 0}',
-    '.info-box p{margin:6px 0;font-size:14px}',
-    '.info-box strong{color:#1e3a5f}',
-    '.btn{display:inline-block;background:#1e3a5f;color:#fff !important;padding:13px 32px;border-radius:10px;text-decoration:none;font-weight:bold;font-size:14px;margin-top:18px}',
-    '.badge{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700}',
-    '.badge-green{background:#dcfce7;color:#166534}',
-    '.badge-red{background:#fee2e2;color:#991b1b}',
-    '.badge-amber{background:#fef3c7;color:#92400e}',
-    '.badge-blue{background:#dbeafe;color:#1e40af}',
-    'table{width:100%;border-collapse:collapse;margin:18px 0;border-radius:8px;overflow:hidden}',
-    'th{background:#1e3a5f;color:#fff;padding:11px 14px;text-align:left;font-size:13px}',
-    'td{padding:11px 14px;border-bottom:1px solid #f1f5f9;font-size:14px;color:#334155}',
-    'tr:last-child td{border-bottom:none}',
-    'code{background:#f1f5f9;padding:2px 8px;border-radius:4px;font-family:monospace;font-size:14px}',
-    '</style></head><body>',
-    '<div class="wrap">',
-    '  <div class="header">',
-    '    <h1>\uD83E\uDD16 InventBot</h1>',
-    '    <p>Intelligent Inventory Management System</p>',
-    '  </div>',
-    '  <div class="body">' + content + '</div>',
-    '  <div class="footer">',
-    '    <p>This is an automated notification from <strong>InventBot</strong>.</p>',
-    '    <p>Please do not reply to this email. For queries, contact your administrator.</p>',
-    '  </div>',
-    '</div>',
-    '</body></html>',
+    'body{margin:0;padding:0;}',
+    'img{border:0;line-height:100%;}',
+    'table{border-collapse:separate;}',
+    '@media only screen and (max-width:520px){',
+    '.em-outer{padding:12px 6px !important;}',
+    '.em-pad{padding-left:18px !important;padding-right:18px !important;}',
+    '.em-h{font-size:19px !important;}',
+    '.em-label{width:40% !important;}',
+    '.em-btn a{display:block !important;text-align:center !important;}',
+    '.em-btn{width:100% !important;}',
+    '}',
+    '</style></head>',
+    '<body style="margin:0;padding:0;background:' + C.canvas + ';font-family:' + FONT + ';-webkit-text-size-adjust:100%;">',
+    preheader
+      ? '<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;font-size:1px;line-height:1px;color:' + C.canvas + ';mso-hide:all;">' + esc(preheader) + '</div>'
+      : '',
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="' + C.canvas + '" style="background:' + C.canvas + ';">',
+    '<tr><td align="center" class="em-outer" style="padding:28px 12px;">',
+    '<!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" align="center"><tr><td><![endif]-->',
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:600px;background:#ffffff;border:1px solid ' + C.line + ';border-radius:14px;overflow:hidden;">',
+    // Logo-colour strip
+    '<tr><td bgcolor="' + C.green + '" style="height:5px;line-height:5px;font-size:0;background:' + C.green + ';">',
+    '<div style="width:34%;height:5px;line-height:5px;font-size:0;background:' + C.leaf + ';">&nbsp;</div></td></tr>',
+    // Header: logo + wordmark
+    '<tr><td class="em-pad" style="padding:22px 32px 18px;border-bottom:1px solid ' + C.line + ';">',
+    '<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>',
+    logoCell,
+    '<td valign="middle" style="font-family:' + FONT + ';">',
+    '<div style="font-size:24px;font-weight:900;letter-spacing:0.5px;color:' + C.orange + ';line-height:1.1;">MLRIT</div>',
+    '<div style="margin-top:4px;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:' + C.green + ';line-height:1.4;">MLR Institute of Technology &middot; Procurement</div>',
+    '</td></tr></table>',
+    '</td></tr>',
+    // Body
+    '<tr><td class="em-pad" style="padding:28px 32px 32px;color:' + C.text + ';font-family:' + FONT + ';font-size:15px;line-height:1.65;">' + content + '</td></tr>',
+    // Footer
+    '<tr><td class="em-pad" bgcolor="#fafaf9" style="padding:18px 32px;background:#fafaf9;border-top:1px solid ' + C.line + ';font-family:' + FONT + ';font-size:12px;line-height:1.6;color:' + C.muted + ';text-align:center;">',
+    '<div style="font-weight:700;color:' + C.green + ';">MLR Institute of Technology</div>',
+    '<div>Dundigal, Hyderabad, Telangana</div>',
+    '<div style="margin-top:6px;"><a href="' + esc(portal) + '" style="color:' + C.green + ';text-decoration:underline;">Open the procurement portal</a></div>',
+    '<div style="margin-top:8px;">This is an automated message from the MLRIT Procurement system. Please do not reply.</div>',
+    '</td></tr>',
+    '</table>',
+    '<!--[if mso]></td></tr></table><![endif]-->',
+    '</td></tr></table></body></html>',
   ].join('\n');
 }
 
+// Reusable pieces
+function heading(text) {
+  return '<h1 class="em-h" style="margin:0 0 10px;font-family:' + FONT + ';font-size:21px;font-weight:700;line-height:1.3;color:' + C.ink + ';">' + esc(text) + '</h1>';
+}
+function para(text, style) {
+  return '<p style="margin:8px 0;' + (style || '') + '">' + text + '</p>';
+}
+// rows: [[label, value, { mono }], ...]. Labels and values are escaped here.
+function detailsTable(rows) {
+  if (!rows.length) return '';
+  return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0;border:1px solid ' + C.line + ';border-radius:10px;border-collapse:separate;overflow:hidden;">' +
+    rows.map(function (r, i) {
+      var border = i < rows.length - 1 ? 'border-bottom:1px solid #f1f5f9;' : '';
+      var mono = r[2] && r[2].mono ? "font-family:Consolas,'Courier New',monospace;font-size:15px;letter-spacing:0.5px;" : '';
+      return '<tr>' +
+        '<td class="em-label" width="36%" bgcolor="#fafaf9" style="padding:11px 14px;width:36%;background:#fafaf9;font-family:' + FONT + ';font-size:13px;font-weight:600;color:' + C.muted + ';vertical-align:top;' + border + '">' + esc(r[0]) + '</td>' +
+        '<td style="padding:11px 14px;font-family:' + FONT + ';font-size:14px;line-height:1.5;color:' + C.ink + ';vertical-align:top;word-break:break-word;' + border + mono + '">' + escMultiline(r[1]) + '</td>' +
+        '</tr>';
+    }).join('') + '</table>';
+}
+function button(label, url) {
+  var href = safeUrl(url);
+  if (!href) return '';
+  return '<table role="presentation" class="em-btn" cellpadding="0" cellspacing="0" border="0" style="margin-top:22px;"><tr>' +
+    '<td align="center" bgcolor="' + C.brand + '" style="border-radius:10px;background:' + C.brand + ';">' +
+    '<a href="' + esc(href) + '" target="_blank" style="display:inline-block;padding:13px 28px;font-family:' + FONT + ';font-size:15px;font-weight:700;line-height:1.2;color:#ffffff;text-decoration:none;border-radius:10px;">' + esc(label) + ' &rarr;</a>' +
+    '</td></tr></table>' +
+    '<p style="margin:12px 0 0;font-size:12px;line-height:1.5;color:' + C.muted + ';">Button not working? Open this link: <a href="' + esc(href) + '" style="color:' + C.brand + ';word-break:break-all;">' + esc(href) + '</a></p>';
+}
+function callout(html, tone) {
+  var t = tone === 'red'
+    ? { bg: '#fef2f2', border: '#fecaca', color: '#991b1b' }
+    : { bg: '#fffbeb', border: '#fde68a', color: '#92400e' };
+  return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:16px 0;"><tr>' +
+    '<td bgcolor="' + t.bg + '" style="padding:12px 16px;border:1px solid ' + t.border + ';background:' + t.bg + ';border-radius:10px;font-family:' + FONT + ';font-size:13px;line-height:1.55;color:' + t.color + ';">' + html + '</td></tr></table>';
+}
+
+// ─── Plain-text alternative ────────────────────────────────────
+// Sent alongside the HTML for text-only clients, notifications and spam filters.
+// lines: strings ('' is a blank line); null entries are dropped.
+function textBody(lines) {
+  return lines
+    .filter(function (l) { return l != null && l !== false; })
+    .concat(['', '--', 'MLR Institute of Technology, Dundigal, Hyderabad, Telangana', 'Automated message from the MLRIT Procurement system. Please do not reply.'])
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+}
+function textRows(rows) {
+  return rows.map(function (r) { return r[0] + ': ' + String(r[1]).replace(/\r?\n/g, '\n  '); });
+}
+// Fallback for callers that hand sendMail raw HTML.
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<(style|script|title)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, function (m, href, label) {
+      var t = label.replace(/<[^>]+>/g, '').trim();
+      return t && t !== href ? t + ' (' + href + ')' : href;
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h[1-6]|tr|table|li)>/gi, '\n')
+    .replace(/<\/td>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&middot;/g, '·').replace(/&rarr;/g, '→')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 // ─── Core Send Function ────────────────────────────────────────
-async function sendMail(to, subject, html) {
+// attachments (optional): nodemailer format, e.g. [{ filename, content: Buffer }]
+// text (optional): plain-text alternative; derived from the HTML when omitted.
+// A bare HTML fragment (no <html>) is placed inside the shared MLRIT layout.
+async function sendMail(to, subject, html, attachments, text) {
+  var body = /<html[\s>]/i.test(String(html || '')) ? html : baseTemplate(String(html || ''));
+  var files = (attachments || []).slice();
+  if (logoBuffer && body.indexOf('cid:' + LOGO_CID) !== -1) files.push(logoAttachment());
+
   const transporter = getTransporter();
   if (!transporter) {
-    console.log('[MAILER STUB] To: ' + to + ' | Subject: ' + subject);
+    var userFiles = (attachments || []).length;
+    console.log('[MAILER STUB] To: ' + to + ' | Subject: ' + subject + (userFiles ? ' | ' + userFiles + ' attachment(s)' : ''));
     return { stubbed: true, to: to, subject: subject };
   }
   try {
     const info = await transporter.sendMail({
-      from: '"' + cfg.fromName + '" <' + cfg.user + '>',
+      from: { name: cfg.fromName, address: cfg.user },
       to: to,
       subject: subject,
-      html: html,
+      text: text || htmlToText(body),
+      html: body,
+      attachments: files.length ? files : undefined,
     });
     console.log('[MAILER] Sent to ' + to + ' | ID: ' + info.messageId);
     return { success: true, messageId: info.messageId };
@@ -105,66 +263,98 @@ async function sendMail(to, subject, html) {
   }
 }
 
+// ─── Builders: each returns { subject, html, text } ────────────
+function buildWelcomeEmail(opts) {
+  var to = opts.to, name = opts.name, role = opts.role, password = opts.password;
+  var loginUrl = frontendUrl() + '/login';
+  var rows = [
+    ['Email', to],
+    ['Temporary password', password, { mono: true }],
+    ['Role', role],
+  ].filter(function (r) { return r[1] != null && r[1] !== ''; });
+  var intro = 'Your account on the MLRIT Procurement system is ready. Sign in with the details below.';
+  var html = [
+    heading('Welcome, ' + name),
+    para(intro),
+    detailsTable(rows),
+    callout('<strong>Change your password</strong> after your first sign-in, and do not share this email.'),
+    button('Sign in', loginUrl),
+  ].join('\n');
+  return {
+    subject: 'Your MLRIT Procurement account is ready',
+    html: baseTemplate(html, { preheader: 'Your account is ready. Sign in and change your password.' }),
+    text: textBody(['Welcome, ' + name, '', intro, ''].concat(textRows(rows), [
+      '', 'Change your password after your first sign-in, and do not share this email.', '', 'Sign in: ' + loginUrl,
+    ])),
+  };
+}
+
+// rows: [[label, value], ...]   cta: { label, url }
+function buildNotice(opts) {
+  var rows = (opts.rows || []).filter(function (r) { return r && r[1] != null && r[1] !== ''; });
+  var title = opts.heading || opts.subject;
+  var cta = opts.cta && safeUrl(opts.cta.url) ? opts.cta : null;
+  var hasFiles = opts.attachments && opts.attachments.length;
+  var html = [
+    heading(title),
+    opts.intro ? para(escMultiline(opts.intro)) : '',
+    detailsTable(rows),
+    cta ? button(cta.label, cta.url) : '',
+  ].join('\n');
+  return {
+    subject: opts.subject,
+    html: baseTemplate(html, { preheader: opts.intro || title }),
+    text: textBody([title, '', opts.intro || null, opts.intro ? '' : null].concat(textRows(rows), [
+      cta ? '' : null, cta ? cta.label + ': ' + cta.url : null,
+      hasFiles ? '' : null, hasFiles ? 'Attached: ' + opts.attachments.map(function (a) { return a.filename; }).filter(Boolean).join(', ') : null,
+    ])),
+  };
+}
+
+function buildPasswordChangedEmail(opts) {
+  var name = opts.name;
+  var html = [
+    heading('Your password was changed'),
+    para('Hello <strong>' + esc(name) + '</strong>, the password for your MLRIT Procurement account was changed.'),
+    callout('<strong>Did not make this change?</strong> Contact your administrator immediately to secure your account.', 'red'),
+    para('No action is needed if you changed it yourself.', 'font-size:13px;color:' + C.muted + ';'),
+  ].join('\n');
+  return {
+    subject: 'MLRIT Procurement: password changed',
+    html: baseTemplate(html, { preheader: 'Your account password was changed.' }),
+    text: textBody([
+      'Your password was changed', '',
+      'Hello ' + name + ', the password for your MLRIT Procurement account was changed.', '',
+      'Did not make this change? Contact your administrator immediately to secure your account.', '',
+      'No action is needed if you changed it yourself.',
+    ]),
+  };
+}
+
 // ─── Welcome Email ─────────────────────────────────────────────
 function sendWelcomeEmail(opts) {
-  var to = opts.to, name = opts.name, role = opts.role, password = opts.password;
-  var frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
-  var body = [
-    '<h2>Welcome to InventBot, ' + name + '! \uD83D\uDC4B</h2>',
-    '<p>Hello <strong>' + name + '</strong>,</p>',
-    '<p>Your account has been successfully created on the InventBot Inventory Management System. You can now log in and start using the platform.</p>',
-    '<div class="info-box">',
-    '  <p><strong>Login URL:</strong> <a href="' + frontendUrl + '/login">' + frontendUrl + '/login</a></p>',
-    '  <p><strong>Email:</strong> ' + to + '</p>',
-    '  <p><strong>Temporary Password:</strong> <code>' + password + '</code></p>',
-    '  <p><strong>Assigned Role:</strong> <span class="badge badge-blue">' + role + '</span></p>',
-    '</div>',
-    '<p style="color:#ef4444;font-size:13px">\u26A0\uFE0F <strong>Important:</strong> Please change your password immediately after your first login for security purposes.</p>',
-    '<a href="' + frontendUrl + '/login" class="btn">Login to InventBot \u2192</a>',
-  ].join('\n');
-  return sendMail(to, 'Welcome to InventBot — Your Account is Ready', baseTemplate(body));
+  var m = buildWelcomeEmail(opts);
+  return sendMail(opts.to, m.subject, m.html, undefined, m.text);
 }
 
 // ─── Generic workflow notice (all order-cycle emails) ─────────
-// rows: [[label, value], ...]   cta: { label, url }
-function esc(v) {
-  return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) {
-    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c];
-  });
-}
-
 function sendNotice(opts) {
-  var rows = (opts.rows || []).filter(function (r) { return r && r[1] != null && r[1] !== ""; });
-  var body = [
-    "<h2>" + esc(opts.heading || opts.subject) + "</h2>",
-    opts.intro ? "<p>" + esc(opts.intro) + "</p>" : "",
-    rows.length
-      ? "<div class=\"info-box\">" + rows.map(function (r) {
-          return "<p><strong>" + esc(r[0]) + ":</strong> " + esc(r[1]) + "</p>";
-        }).join("") + "</div>"
-      : "",
-    opts.cta ? "<a class=\"btn\" href=\"" + esc(opts.cta.url) + "\">" + esc(opts.cta.label) + "</a>" : "",
-  ].join("\n");
-  return sendMail(opts.to, opts.subject, baseTemplate(body));
+  var m = buildNotice(opts);
+  return sendMail(opts.to, m.subject, m.html, opts.attachments, m.text);
 }
 
 // ─── Password Changed Notification ─────────────────────────────
 function sendPasswordChangedEmail(opts) {
-  var to = opts.to, name = opts.name;
-  var body = [
-    '<h2>Password Changed 🔒</h2>',
-    '<p>Dear <strong>' + name + '</strong>,</p>',
-    '<p>Your InventBot account password has been successfully changed.</p>',
-    '<div class="info-box" style="border-color:#fecaca;background:#fef2f2">',
-    '  <p><strong>⚠️ If you did not make this change</strong>, please contact your administrator immediately to secure your account.</p>',
-    '</div>',
-    '<p style="font-size:13px;color:#64748b;margin-top:16px">This is an automated security notification. No action is required if you initiated this change.</p>',
-  ].join('\n');
-  return sendMail(to, 'InventBot — Password Changed', baseTemplate(body));
+  var m = buildPasswordChangedEmail(opts);
+  return sendMail(opts.to, m.subject, m.html, undefined, m.text);
 }
 
 module.exports = {
   sendMail, sendNotice, sendWelcomeEmail,
   sendPasswordChangedEmail,
+  // For previews and tests: build a message without sending it.
+  templates: {
+    baseTemplate, buildNotice, buildWelcomeEmail, buildPasswordChangedEmail, htmlToText,
+    LOGO_CID, LOGO_FILE,
+  },
 };
-

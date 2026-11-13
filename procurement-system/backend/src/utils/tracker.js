@@ -169,12 +169,17 @@ async function rollAutoRenewals() {
   let rolled = 0;
   for (const s of lapsed) {
     let next = new Date(s.expiry_date);
-    while (startOfDay(next) < startOfDay()) next = nextRenewal(next, s.billing_cycle);
+    let cycles = 0;
+    while (startOfDay(next) < startOfDay()) { next = nextRenewal(next, s.billing_cycle); cycles += 1; }
     const updated = await prisma.subscription.updateMany({
       where: { subscription_id: s.subscription_id, expiry_date: s.expiry_date },
       data: { expiry_date: next, renewed_at: new Date(), last_reminder: null },
     });
     if (!updated.count) continue;
+    // Renewal history for the monthly report (cost = one cycle's cost per cycle rolled).
+    await prisma.subscriptionRenewal.create({
+      data: { subscription_id: s.subscription_id, cost: s.cost == null ? null : Number(s.cost) * cycles, expiry_before: s.expiry_date, expiry_after: next, auto: true },
+    }).catch((err) => console.warn('[TRACKER] renewal log failed:', err.message));
     rolled++;
     const link = `/warranties?tab=subscriptions&id=${s.subscription_id}`;
     await notify(await recipientsFor(s.department), {

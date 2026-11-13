@@ -29,8 +29,10 @@ app.use(cors({
       'http://localhost:3000',
     ];
     // In development Vite moves to the next free port (5174, 5175, …) when 5173 is
-    // taken, so accept any localhost port outside production.
-    const isLocalDev = process.env.NODE_ENV !== 'production' && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin || '');
+    // taken, so accept any localhost port outside production. Also accept private
+    // network addresses: the gate phone opens the app as http://<this PC's IP>:5173.
+    const isLocalDev = process.env.NODE_ENV !== 'production'
+      && /^https?:\/\/(localhost|127\.0\.0\.1|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2})(:\d+)?$/.test(origin || '');
     if (!origin || allowed.includes(origin) || isLocalDev) callback(null, true);
     else callback(new Error(`CORS blocked: ${origin}`));
   },

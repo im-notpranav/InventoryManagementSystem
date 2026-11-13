@@ -1,11 +1,15 @@
-// Work orders (v3) — read only.
+// Work orders (v4).
 // A work order is created when the HOD selects a quotation (see quotations.routes.js).
 // Deliveries against it are Shipments (see shipments.routes.js).
+// HOD actions on a late order: extend the deadline, or cancel the qty not yet sent.
 const express = require('express');
 const prisma = require('../../config/db');
-const { requireAuth } = require('../../middleware/auth.middleware');
+const { requireAuth, requireRole } = require('../../middleware/auth.middleware');
 const { ok, fail } = require('../../utils/response');
-const { quantityLedger, unitPriceMap, canViewRequest } = require('../../utils/orderCycle');
+const {
+  quantityLedger, unitPriceMap, canViewRequest, canManageRequest, syncOrderStatus, notify, hodsFor, FRONTEND_URL, WO_LEDGER_INCLUDE,
+} = require('../../utils/orderCycle');
+const { isOverdue } = require('../../utils/lateOrders');
 
 const router = express.Router();
 
@@ -21,7 +25,12 @@ const INCLUDE = {
     },
   },
   shipments: {
-    include: { items: true, gate_checks: { orderBy: { checked_at: 'desc' } } },
+    include: {
+      items: true,
+      gate_checks: { orderBy: { checked_at: 'desc' } },
+      // Instalments, so the vendor sees part payments and the balance.
+      payments: { select: { payment_id: true, amount: true, paid_on: true, mode: true, ref: true }, orderBy: { paid_on: 'asc' } },
+    },
     orderBy: { created_at: 'asc' },
   },
 };
@@ -39,7 +48,14 @@ function decorate(wo, user) {
   const prices = unitPriceMap(wo);
   const out = {
     ...wo,
+    overdue: isOverdue(wo),
     ledger: quantityLedger(wo).map((l) => ({ ...l, unit_price: prices.get(l.request_item_id) })),
+    shipments: (wo.shipments || []).map((s) => {
+      const r2 = (n) => Math.round(n * 100) / 100;
+      const paid = r2((s.payments || []).reduce((n, p) => n + Number(p.amount), 0));
+      const billable = s.billable_amount != null ? Number(s.billable_amount) : null;
+      return { ...s, paid_total: paid, balance: billable != null ? r2(Math.max(0, billable - paid)) : null };
+    }),
   };
   // Vendors do not need requester details; gate codes are only for the vendor & HOD.
   if (user.role === 'Vendor') out.request = { ...out.request, user: undefined, requested_by: undefined };
@@ -69,6 +85,211 @@ router.get('/:id', requireAuth, async (req, res, next) => {
       : canViewRequest(req.user, { ...wo.request, user: wo.request.user });
     if (!allowed) return fail(res, 'Access denied', 403);
     return ok(res, decorate(wo, req.user));
+  } catch (err) { next(err); }
+});
+
+// Load a work order the HOD may manage, or answer with an error and return null.
+async function loadForHod(req, res) {
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isInteger(id) || id <= 0) { fail(res, 'Invalid work order ID', 400); return null; }
+  const wo = await prisma.workOrder.findUnique({ where: { wo_id: id }, include: { ...WO_LEDGER_INCLUDE, vendor: true } });
+  if (!wo) { fail(res, 'Work order not found', 404); return null; }
+  if (!canManageRequest(req.user, wo.request)) { fail(res, 'This work order belongs to another department', 403); return null; }
+  if (wo.status === 'completed') { fail(res, 'This work order is already completed', 400); return null; }
+  if (wo.status === 'cancelled') { fail(res, 'This work order was cancelled', 400); return null; }
+  return wo;
+}
+
+const vendorRecipient = (wo) => [{ user_id: wo.vendor.user_id || undefined, email: wo.vendor.email }];
+
+// ── Cancel a whole work order (HOD) / decline it (vendor) ────
+// Only before any goods passed the gate; afterwards use cancel-remaining.
+// Shipments not yet through the gate are cancelled. Then either:
+//   next = 'requote': the request goes back to quote selection. The quotes that lost to this
+//                     one are open again, so the HOD can pick another vendor or extend the RFQ.
+//   next = 'close':   the request is closed (status cancelled).
+const PAST_GATE = ['received', 'reviewed', 'bill_approved', 'bill_returned', 'paid'];
+const NOT_YET_AT_GATE = ['invoiced', 'dispatched', 'gate_blocked'];
+
+async function cancelWorkOrder(wo, { by, reason, next }) {
+  if (wo.shipments.some((s) => PAST_GATE.includes(s.status))) {
+    throw Object.assign(new Error('Goods from this work order already passed the gate. Cancel the remaining quantity instead.'), { status: 400 });
+  }
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.shipment.updateMany({ where: { wo_id: wo.wo_id, status: { in: NOT_YET_AT_GATE } }, data: { status: 'cancelled' } });
+    await tx.workOrder.update({
+      where: { wo_id: wo.wo_id },
+      data: { status: 'cancelled', cancelled_at: now, cancelled_by: by, cancel_reason: reason },
+    });
+    await tx.vendorQuoteSubmission.update({
+      where: { submission_id: wo.submission_id },
+      data: { status: 'cancelled', admin_remarks: `${by === 'vendor' ? 'Declined by vendor' : 'Work order cancelled'}: ${reason}` },
+    });
+    if (next === 'requote') {
+      await tx.vendorQuoteSubmission.updateMany({
+        where: { request_id: wo.request_id, status: 'rejected', admin_remarks: 'Another quotation was selected' },
+        data: { status: 'pending', admin_remarks: null, reviewed_at: null, reviewed_by: null },
+      });
+    }
+    await tx.purchaseRequest.update({
+      where: { request_id: wo.request_id },
+      data: { status: next === 'requote' ? 'rfq_sent' : 'cancelled' },
+    });
+  });
+  return prisma.vendorQuoteSubmission.count({ where: { request_id: wo.request_id, status: 'pending' } });
+}
+
+// body: { reason, next: 'requote' | 'close' }
+router.post('/:id/cancel', requireAuth, requireRole('Admin'), async (req, res, next) => {
+  try {
+    const wo = await loadForHod(req, res);
+    if (!wo) return;
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) return fail(res, 'Give a reason for cancelling', 400);
+    const then = req.body.next === 'close' ? 'close' : 'requote';
+    const open = await cancelWorkOrder(wo, { by: 'hod', reason, next: then });
+
+    notify(vendorRecipient(wo), {
+      type: 'wo_cancelled',
+      message: `${wo.wo_number} was cancelled: ${reason}`,
+      link: '/vendor-portal',
+      email: {
+        subject: `Work order cancelled: ${wo.wo_number}`,
+        heading: 'Your work order was cancelled',
+        intro: 'Please do not deliver against this work order. Any invoice or gate pass you created for it is cancelled.',
+        rows: [['Work order', wo.wo_number], ['Reason', reason]],
+      },
+    });
+    notify([wo.request.user], {
+      type: 'wo_cancelled',
+      message: then === 'requote'
+        ? `${wo.request.pr_number}: ${wo.vendor.vendor_name}'s work order was cancelled. The HOD is choosing another vendor.`
+        : `${wo.request.pr_number}: the work order was cancelled and the request closed (${reason})`,
+      link: `/purchase-requests?id=${wo.request_id}`,
+    });
+    return ok(res, { open_quotes: open }, then === 'requote'
+      ? `${wo.wo_number} cancelled. ${open ? `${open} other quote(s) are open again — pick one or extend the RFQ.` : 'No other quote is open — extend the RFQ or invite more vendors.'}`
+      : `${wo.wo_number} cancelled and the request closed`);
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
+});
+
+// Vendor declines a work order it cannot deliver. body: { reason }
+router.post('/:id/decline', requireAuth, requireRole('Vendor'), async (req, res, next) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const wo = Number.isInteger(id) && await prisma.workOrder.findUnique({ where: { wo_id: id }, include: { ...WO_LEDGER_INCLUDE, vendor: true } });
+    if (!wo || wo.vendor_id !== req.user.vendor_id) return fail(res, 'Work order not found', 404);
+    if (['completed', 'cancelled'].includes(wo.status)) return fail(res, `This work order is already ${wo.status}`, 400);
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) return fail(res, 'Tell the department why you cannot deliver', 400);
+    const open = await cancelWorkOrder(wo, { by: 'vendor', reason, next: 'requote' });
+
+    notify(await hodsFor(wo.request.department || wo.request.user?.department), {
+      type: 'wo_declined',
+      message: `${wo.vendor.vendor_name} declined ${wo.wo_number}: ${reason}`,
+      link: `/quotations?id=${wo.request_id}`,
+      email: {
+        subject: `Work order declined: ${wo.wo_number}`,
+        heading: 'A vendor declined the work order',
+        intro: open
+          ? `The request is back at quote selection with ${open} other quote(s) open. Pick another vendor or extend the RFQ.`
+          : 'The request is back at quote selection, but no other quote is open. Extend the RFQ or invite more vendors.',
+        rows: [['Work order', wo.wo_number], ['Request', wo.request.pr_number], ['Vendor', wo.vendor.vendor_name], ['Reason', reason]],
+        cta: { label: 'Open quotations', url: `${FRONTEND_URL()}/quotations?id=${wo.request_id}` },
+      },
+    });
+    notify([wo.request.user], {
+      type: 'wo_declined',
+      message: `${wo.request.pr_number}: ${wo.vendor.vendor_name} could not deliver. The HOD is choosing another vendor.`,
+      link: `/purchase-requests?id=${wo.request_id}`,
+    });
+    return ok(res, null, `${wo.wo_number} declined. The department has been told.`);
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
+});
+
+// ── POST /:id/extend — new delivery deadline ────────────────
+// body: { deadline: ISO date, note? }
+router.post('/:id/extend', requireAuth, requireRole('Admin'), async (req, res, next) => {
+  try {
+    const wo = await loadForHod(req, res);
+    if (!wo) return;
+    const deadline = new Date(req.body.deadline);
+    if (Number.isNaN(deadline.getTime())) return fail(res, 'Pick the new deadline', 400);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    if (deadline < today) return fail(res, 'The new deadline cannot be in the past', 400);
+    const note = String(req.body.note || '').trim() || null;
+
+    const updated = await prisma.workOrder.update({
+      where: { wo_id: wo.wo_id },
+      data: {
+        delivery_deadline: deadline,
+        original_deadline: wo.original_deadline || wo.delivery_deadline,
+        last_reminder: null,
+        overdue_notified_at: null,
+      },
+    });
+    notify(vendorRecipient(wo), {
+      type: 'wo_extended',
+      message: `${wo.wo_number}: new deadline ${deadline.toDateString()}`,
+      link: '/vendor-portal',
+      email: {
+        subject: `New deadline: ${wo.wo_number}`,
+        heading: 'Your delivery deadline was extended',
+        rows: [['Work order', wo.wo_number], ['New deadline', deadline.toDateString()], ['Note', note]],
+        cta: { label: 'Open vendor portal', url: `${FRONTEND_URL()}/vendor-portal` },
+      },
+    });
+    return ok(res, updated, `Deadline moved to ${deadline.toDateString()}`);
+  } catch (err) { next(err); }
+});
+
+// ── POST /:id/cancel-remaining — stop waiting for unsent qty ─
+// Goods already invoiced / on the way / under review are not touched.
+// body: { reason }
+router.post('/:id/cancel-remaining', requireAuth, requireRole('Admin'), async (req, res, next) => {
+  try {
+    const wo = await loadForHod(req, res);
+    if (!wo) return;
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) return fail(res, 'Give a reason for cancelling', 400);
+    const ledger = quantityLedger(wo);
+    const open = ledger.filter((l) => l.remaining > 0);
+    if (!open.length) return fail(res, 'Nothing is left to cancel; the rest is already sent', 400);
+
+    const result = await prisma.$transaction(async (tx) => {
+      for (const l of open) {
+        await tx.purchaseRequestItem.update({
+          where: { item_id: l.request_item_id },
+          data: { qty_cancelled: { increment: l.remaining } },
+        });
+      }
+      return syncOrderStatus(tx, wo.wo_id);
+    });
+
+    const text = open.map((l) => `${l.product?.name || 'Item'} × ${l.remaining}`).join(', ');
+    notify(vendorRecipient(wo), {
+      type: 'wo_cancelled_qty',
+      message: `${wo.wo_number}: remaining quantity cancelled (${text})`,
+      link: '/vendor-portal',
+      email: {
+        subject: `Quantity cancelled: ${wo.wo_number}`,
+        heading: 'Part of your work order was cancelled',
+        intro: 'Do not send these items. Deliveries already invoiced are not affected.',
+        rows: [['Work order', wo.wo_number], ['Cancelled', text], ['Reason', reason]],
+      },
+    });
+    notify([wo.request.user], {
+      type: 'wo_cancelled_qty',
+      message: `${wo.request.pr_number}: ${text} cancelled on ${wo.wo_number} (${reason})`,
+    });
+    return ok(res, result, `Cancelled ${text}`);
   } catch (err) { next(err); }
 });
 

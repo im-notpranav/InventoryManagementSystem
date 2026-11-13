@@ -108,6 +108,7 @@ router.post('/', requireAuth, requireRole('Vendor'), upload.single('invoice_file
       const wo = await tx.workOrder.findUnique({ where: { wo_id: woId }, include: WO_LEDGER_INCLUDE });
       if (!wo || wo.vendor_id !== req.user.vendor_id) throw Object.assign(new Error('Work order not found'), { status: 404 });
       if (wo.status === 'completed') throw Object.assign(new Error('This work order is already fully delivered'), { status: 400 });
+      if (wo.status === 'cancelled') throw Object.assign(new Error('This work order was cancelled'), { status: 400 });
 
       const dup = await tx.shipment.findFirst({
         where: { invoice_number: { equals: invoiceNumber, mode: 'insensitive' }, wo: { vendor_id: wo.vendor_id } },
@@ -259,6 +260,66 @@ router.post('/:id/allow-retry', requireAuth, requireRole('Admin'), async (req, r
       },
     });
     return ok(res, await loadShipment(id), 'Retry allowed');
+  } catch (err) { next(err); }
+});
+
+// ── Bill sent back by the accountant (status bill_returned) ──
+// The vendor uploads a corrected invoice, or the HOD resends it as is with a note.
+// Either way it goes back to the accountant as 'reviewed'.
+async function billBackToAccounts(sh, note) {
+  await prisma.shipment.update({ where: { shipment_id: sh.shipment_id }, data: { status: 'reviewed' } });
+  notify(await usersWithRole('Accountant'), {
+    type: 'bill_ready',
+    message: `${sh.shipment_number} (${sh.wo.vendor.vendor_name}) is back for approval${note ? `: ${note}` : ''}`,
+    link: '/billing',
+    email: {
+      subject: `Bill back for approval: ${sh.shipment_number}`,
+      heading: 'A bill you sent back is ready again',
+      rows: [['Delivery', sh.shipment_number], ['Vendor', sh.wo.vendor.vendor_name], ['Invoice', sh.invoice_number], ['You sent it back for', sh.bill_return_reason], ['What changed', note]],
+      cta: { label: 'Open billing', url: `${FRONTEND_URL()}/billing` },
+    },
+  });
+}
+
+// multipart: invoice_file?, invoice_number?, note?   (at least a new file or a new number)
+router.put('/:id/invoice', requireAuth, requireRole('Vendor'), upload.single('invoice_file'), async (req, res, next) => {
+  try {
+    const id = parseId(req.params.id);
+    const sh = id && await loadShipment(id);
+    if (!sh || sh.wo.vendor_id !== req.user.vendor_id) return fail(res, 'Shipment not found', 404);
+    if (sh.status !== 'bill_returned') return fail(res, 'Only an invoice the accounts office sent back can be replaced', 400);
+    const number = String(req.body.invoice_number || '').trim();
+    if (!req.file && (!number || number === sh.invoice_number)) return fail(res, 'Upload the corrected invoice PDF or enter the corrected invoice number', 400);
+    if (number && number.toLowerCase() !== sh.invoice_number.toLowerCase()) {
+      const dup = await prisma.shipment.findFirst({
+        where: { invoice_number: { equals: number, mode: 'insensitive' }, wo: { vendor_id: sh.wo.vendor_id }, shipment_id: { not: id } },
+        select: { shipment_number: true },
+      });
+      if (dup) return fail(res, `Invoice ${number} was already used on ${dup.shipment_number}`, 400);
+    }
+    await prisma.shipment.update({
+      where: { shipment_id: id },
+      data: { ...(number ? { invoice_number: number } : {}), ...(req.file ? { invoice_url: `/uploads/${req.file.filename}` } : {}), invoiced_at: new Date() },
+    });
+    const fresh = await loadShipment(id);
+    const note = [req.file ? 'New invoice PDF' : null, number && number !== sh.invoice_number ? `invoice number ${sh.invoice_number} → ${number}` : null, String(req.body.note || '').trim() || null].filter(Boolean).join(' · ');
+    await billBackToAccounts({ ...fresh, bill_return_reason: sh.bill_return_reason }, note);
+    return ok(res, await loadShipment(id), 'Corrected invoice sent to the accounts office');
+  } catch (err) { next(err); }
+});
+
+// body: { note }
+router.post('/:id/resend-bill', requireAuth, requireRole('Admin'), async (req, res, next) => {
+  try {
+    const id = parseId(req.params.id);
+    const sh = id && await loadShipment(id);
+    if (!sh) return fail(res, 'Shipment not found', 404);
+    if (!canManageRequest(req.user, sh.wo.request)) return fail(res, 'This delivery belongs to another department', 403);
+    if (sh.status !== 'bill_returned') return fail(res, 'Only a bill the accountant sent back can be resent', 400);
+    const note = String(req.body.note || '').trim();
+    if (!note) return fail(res, 'Add a note for the accountant explaining why it is fine', 400);
+    await billBackToAccounts(sh, `HOD ${req.user.name}: ${note}`);
+    return ok(res, await loadShipment(id), 'Bill sent back to the accountant');
   } catch (err) { next(err); }
 });
 

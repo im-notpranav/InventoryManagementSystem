@@ -47,6 +47,7 @@ model User {
   reviewed_shipments  Shipment[]              @relation("ShipmentReviewer")
   approved_bills      Shipment[]              @relation("BillApprover")
   paid_bills          Shipment[]              @relation("BillPayer")
+  payments_recorded   Payment[]               @relation("PaymentRecorder")
   audit_logs          AuditLog[]
   notifications       Notification[]
 }
@@ -114,16 +115,21 @@ model Inventory {
 }
 
 // status: pending → approved | rejected → rfq_sent → wo_issued → in_delivery → completed
+//         withdrawn (faculty, before a work order) · cancelled (HOD closed it after cancelling the WO)
+//         rejected → pending again when the faculty edits and resubmits
 model PurchaseRequest {
   request_id    Int       @id @default(autoincrement())
   pr_number     String?   @unique
   requested_by  Int
+  // Department at the time the request was raised, so reports do not move when a user changes department.
+  department    String?
   letter_url    String? // principal's letter; null only on pre-v3 (legacy) requests
   required_date DateTime?
   status        String    @default("pending")
   requested_at  DateTime  @default(now())
   admin_remarks String?
   rfq_closes_at DateTime?
+  withdrawn_at  DateTime?
 
   user              User                    @relation(fields: [requested_by], references: [user_id])
   approval_logs     ApprovalLog[]
@@ -131,6 +137,8 @@ model PurchaseRequest {
   quote_submissions VendorQuoteSubmission[]
   work_orders       WorkOrder[]
   items             PurchaseRequestItem[]
+
+  @@index([department])
 }
 
 model PurchaseRequestItem {
@@ -139,6 +147,7 @@ model PurchaseRequestItem {
   product_id     Int
   quantity       Int
   notes          String? // optional specification for vendors
+  qty_cancelled  Int             @default(0) // remaining qty the HOD cancelled on the work order
   request        PurchaseRequest @relation(fields: [request_id], references: [request_id])
   product        Product         @relation(fields: [product_id], references: [product_id])
   quote_items    QuotationItem[]
@@ -201,7 +210,8 @@ model QuotationItem {
   @@unique([submission_id, request_item_id])
 }
 
-// status: issued → in_delivery → completed
+// status: issued → in_delivery → completed   (or cancelled: by the HOD, or declined by the vendor,
+//         before any goods passed the gate)
 model WorkOrder {
   wo_id             Int      @id @default(autoincrement())
   wo_number         String   @unique
@@ -216,6 +226,16 @@ model WorkOrder {
   created_at        DateTime @default(now())
   updated_at        DateTime @updatedAt
 
+  // Late-order tracking (see src/utils/lateOrders.js).
+  // last_reminder: smallest pre-deadline reminder sent to the vendor (3 or 1 days); null = none.
+  last_reminder       Int?
+  overdue_notified_at DateTime? // when the HOD was told the order is overdue
+  original_deadline   DateTime? // set on the first deadline extension
+
+  cancelled_at  DateTime?
+  cancelled_by  String? // hod | vendor
+  cancel_reason String?
+
   submission VendorQuoteSubmission @relation(fields: [submission_id], references: [submission_id])
   request    PurchaseRequest       @relation(fields: [request_id], references: [request_id])
   vendor     Vendor                @relation(fields: [vendor_id], references: [vendor_id])
@@ -227,6 +247,8 @@ model WorkOrder {
 // One delivery against a work order.
 // status: invoiced → dispatched → (gate_blocked ↺ dispatched) → received
 //         → reviewed → bill_approved → paid        (or rejected when 0 qty accepted)
+//         reviewed → bill_returned (accountant sent it back) → reviewed (vendor fixed the invoice / HOD resent)
+//         invoiced | dispatched → cancelled        (the work order was cancelled)
 model Shipment {
   shipment_id     Int    @id @default(autoincrement())
   shipment_number String @unique
@@ -263,12 +285,15 @@ model Shipment {
   payment_date       DateTime?
   payment_mode       String?
   payment_ref        String?
+  bill_returned_at   DateTime?
+  bill_return_reason String?
 
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
   wo          WorkOrder      @relation(fields: [wo_id], references: [wo_id])
   items       ShipmentItem[]
+  payments    Payment[]
   gate_checks GateCheck[]
   warranties  Warranty[]
   reviewer    User?          @relation("ShipmentReviewer", fields: [reviewed_by], references: [user_id])
@@ -287,6 +312,63 @@ model ShipmentItem {
   unit_price       Decimal
   shipment         Shipment            @relation(fields: [shipment_id], references: [shipment_id], onDelete: Cascade)
   request_item     PurchaseRequestItem @relation(fields: [request_item_id], references: [item_id])
+}
+
+// One instalment paid against a delivery bill. A bill is 'paid' once the payments
+// add up to its billable_amount; until then it stays 'bill_approved'.
+model Payment {
+  payment_id  Int      @id @default(autoincrement())
+  shipment_id Int
+  amount      Decimal
+  paid_on     DateTime
+  mode        String
+  ref         String?
+  paid_by     Int
+  created_at  DateTime @default(now())
+  shipment    Shipment @relation(fields: [shipment_id], references: [shipment_id], onDelete: Cascade)
+  payer       User     @relation("PaymentRecorder", fields: [paid_by], references: [user_id])
+
+  @@index([shipment_id])
+  @@index([paid_on])
+}
+
+// Monthly report runs. department "" = the all-departments report for the super admin.
+// emailed_at is set once the PDF went out, so a restart never mails the same month twice.
+model MonthlyReport {
+  report_id    Int       @id @default(autoincrement())
+  month        String // YYYY-MM
+  department   String    @default("") // "" = all departments
+  generated_at DateTime  @default(now())
+  emailed_at   DateTime?
+
+  @@unique([month, department])
+}
+
+// One email of a monthly report to one person. trigger: auto (scheduler) | manual (Send now).
+// The scheduler retries only the recipients without a successful send.
+model MonthlyReportSend {
+  send_id    Int      @id @default(autoincrement())
+  month      String // YYYY-MM
+  department String   @default("") // "" = all departments
+  email      String
+  user_id    Int?
+  trigger    String   @default("auto")
+  sent_by    Int? // who pressed Send now
+  ok         Boolean
+  error      String?
+  sent_at    DateTime @default(now())
+
+  @@index([month, department])
+}
+
+// "Sent once" marker for reminders: kind + ref (e.g. approval_wait + "23:3").
+model ReminderLog {
+  reminder_id Int      @id @default(autoincrement())
+  kind        String
+  ref         String
+  sent_at     DateTime @default(now())
+
+  @@unique([kind, ref])
 }
 
 model GateCheck {
@@ -352,9 +434,25 @@ model Subscription {
   created_by      Int?
   created_at      DateTime  @default(now())
   updated_at      DateTime  @updatedAt
+  renewals        SubscriptionRenewal[]
 
   @@index([department])
   @@index([expiry_date])
+}
+
+// Each renewal (manual or auto-renew), so the monthly report can show what was renewed when.
+model SubscriptionRenewal {
+  renewal_id      Int          @id @default(autoincrement())
+  subscription_id Int
+  renewed_on      DateTime     @default(now())
+  cost            Decimal?
+  expiry_before   DateTime?
+  expiry_after    DateTime
+  auto            Boolean      @default(false)
+  created_by      Int?
+  subscription    Subscription @relation(fields: [subscription_id], references: [subscription_id], onDelete: Cascade)
+
+  @@index([renewed_on])
 }
 
 model AuditLog {

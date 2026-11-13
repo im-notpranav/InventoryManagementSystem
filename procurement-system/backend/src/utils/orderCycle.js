@@ -61,7 +61,8 @@ function unitPriceMap(wo) {
 }
 
 // wo must include { request: { items }, shipments: { items } }.
-// Returns [{ request_item_id, ordered, accepted, in_flight, remaining }]
+// Returns [{ request_item_id, ordered, cancelled, accepted, in_flight, remaining }]
+// cancelled: qty the HOD cancelled on a late order; it is no longer owed by the vendor.
 function quantityLedger(wo) {
   return (wo.request?.items || []).map((item) => {
     let accepted = 0;
@@ -77,9 +78,10 @@ function quantityLedger(wo) {
       request_item_id: item.item_id,
       product: item.product ? { product_id: item.product.product_id, name: item.product.name, unit: item.product.unit } : undefined,
       ordered: item.quantity,
+      cancelled: item.qty_cancelled || 0,
       accepted,
       in_flight: inFlight,
-      remaining: Math.max(0, item.quantity - accepted - inFlight),
+      remaining: Math.max(0, item.quantity - (item.qty_cancelled || 0) - accepted - inFlight),
     };
   });
 }
@@ -94,8 +96,10 @@ const WO_LEDGER_INCLUDE = {
 async function syncOrderStatus(tx, woId) {
   const wo = await tx.workOrder.findUnique({ where: { wo_id: woId }, include: WO_LEDGER_INCLUDE });
   if (!wo) return null;
+  // A cancelled / declined work order keeps its status; the request moved on separately.
+  if (wo.status === 'cancelled') return { woStatus: 'cancelled', prStatus: wo.request.status, ledger: quantityLedger(wo) };
   const ledger = quantityLedger(wo);
-  const allAccepted = ledger.length > 0 && ledger.every((l) => l.accepted >= l.ordered);
+  const allAccepted = ledger.length > 0 && ledger.every((l) => l.accepted >= l.ordered - l.cancelled && l.in_flight === 0);
   const woStatus = allAccepted ? 'completed' : wo.shipments.length ? 'in_delivery' : 'issued';
   const prStatus = { completed: 'completed', in_delivery: 'in_delivery', issued: 'wo_issued' }[woStatus];
 

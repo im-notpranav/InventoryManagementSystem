@@ -143,6 +143,7 @@ router.post('/:id/renew', requireAuth, requireRole('Admin'), upload.single('docu
     );
     if (errors.length) return fail(res, errors[0], 400);
 
+    const now = new Date();
     const updated = await prisma.subscription.update({
       where: { subscription_id: id },
       data: {
@@ -150,9 +151,13 @@ router.post('/:id/renew', requireAuth, requireRole('Admin'), upload.single('docu
         notes: appendNote(current.notes, req.body.notes, 'Renewed'),
         start_date: base,
         expiry_date: next,
-        renewed_at: new Date(),
+        renewed_at: now,
         last_reminder: null,
         ...(req.file ? { document_url: `/uploads/${req.file.filename}` } : {}),
+        // Renewal history for the monthly report.
+        renewals: {
+          create: { renewed_on: now, cost: data.cost !== undefined ? data.cost : current.cost, expiry_before: current.expiry_date, expiry_after: next, created_by: req.user.user_id },
+        },
       },
     });
     remindSoon(updated);

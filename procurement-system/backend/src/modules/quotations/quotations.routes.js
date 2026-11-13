@@ -43,7 +43,10 @@ router.get('/my-rfqs', requireAuth, requireRole('Vendor'), async (req, res, next
       },
       orderBy: { sent_at: 'desc' },
     });
-    const data = rfqs.map((r) => {
+    // Older data can hold several RFQ rows for one request and vendor. Show one per
+    // request (the newest, as rows are sorted by sent_at desc).
+    const seen = new Set();
+    const data = rfqs.filter((r) => !seen.has(r.request_id) && seen.add(r.request_id)).map((r) => {
       const { quote_submissions: subs, ...request } = r.request;
       return { ...r, request, submission: subs[0] || null, closed: isClosed(r.request) };
     });
@@ -145,10 +148,9 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
     if (pr.status !== 'rfq_sent') return fail(res, `A vendor was already chosen (request is ${pr.status})`, 400);
     if (sub.status !== 'pending') return fail(res, 'This quotation is no longer open', 400);
 
-    const allIn = pr.vendor_rfqs.length > 0 && pr.vendor_rfqs.every((r) => pr.quote_submissions.some((s) => s.vendor_id === r.vendor_id));
-    if (!isClosed(pr) && !allIn && pr.rfq_closes_at) {
-      return fail(res, `Quotes are still open until ${new Date(pr.rfq_closes_at).toLocaleString()}. Wait for the closing date or for all vendors to reply.`, 400);
-    }
+    // The HOD may pick a winner before the closing date. Selecting closes the RFQ, and
+    // invited vendors who have not quoted are told it is closed.
+    const noQuote = pr.vendor_rfqs.filter((r) => !pr.quote_submissions.some((s) => s.vendor_id === r.vendor_id));
 
     const terms = String(req.body.terms || '').trim() || null;
     const now = new Date();
@@ -177,7 +179,10 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
           status: 'issued',
         },
       });
-      await tx.purchaseRequest.update({ where: { request_id: pr.request_id }, data: { status: 'wo_issued' } });
+      await tx.purchaseRequest.update({
+        where: { request_id: pr.request_id },
+        data: { status: 'wo_issued', ...(isClosed(pr) ? {} : { rfq_closes_at: now }) },
+      });
       return created;
     });
 
@@ -211,6 +216,24 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
           rows: [['Reference', pr.pr_number]],
         },
       });
+    }
+    if (noQuote.length) {
+      const vendors = await prisma.vendor.findMany({
+        where: { vendor_id: { in: [...new Set(noQuote.map((r) => r.vendor_id))] } },
+        select: { user_id: true, email: true },
+      });
+      for (const v of vendors) {
+        notify([{ user_id: v.user_id || undefined, email: v.email }], {
+          type: 'rfq_closed',
+          message: `The RFQ for ${pr.pr_number} is closed`,
+          email: {
+            subject: `RFQ closed: ${pr.pr_number}`,
+            heading: 'This request for quotation is closed',
+            intro: 'The department has selected a vendor, so quotations are no longer accepted. Thank you for your interest.',
+            rows: [['Reference', pr.pr_number]],
+          },
+        });
+      }
     }
     notify([pr.user], {
       type: 'wo_issued',

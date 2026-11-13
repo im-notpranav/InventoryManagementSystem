@@ -930,8 +930,19 @@ const processMessage = async ({ prisma, message, userId, userRole, userName, use
   } catch (e) {}
 
   const extracted = detectIntent(message, products);
+  // Faculty never see prices: no inventory value, and amounts are removed from answers.
+  if (userRole === 'Department User' && extracted.intent.name === 'INVENTORY_VALUE') {
+    return { intent: extracted.intent.name, confidence: extracted.score, text: 'Prices and stock values are visible only to the HOD and accounts.', suggestions: ['Check all stock', 'Help'] };
+  }
   const handler = HANDLER_MAP[extracted.intent.name] || handleUnknown;
   const result = await handler({ prisma, userId, userRole, userName, userDept, extracted, message });
+  if (userRole === 'Department User' && typeof result.text === 'string') {
+    result.text = result.text
+      .split('\n')
+      .filter((line) => !/(price|value|amount|cost|bill)[^\n]*₹/i.test(line)) // e.g. "- Agreed price: ₹…"
+      .join('\n')
+      .replace(/\s*[|·×=-]?\s*₹\s?[\d,]+(\.\d+)?/g, ''); // any other inline amount
+  }
 
   // Confidence messaging: if score < 2 and not GREETING/HELP, add hint
   if (extracted.score > 0 && extracted.score < 2 && !['GREETING', 'HELP'].includes(extracted.intent.name)) {

@@ -15,6 +15,9 @@ function loadRoute(relPath) {
 
 const router = express.Router();
 
+// Faculty never see prices (quotes, products, work orders, invoices, payments).
+router.use(require('../middleware/hidePrices.middleware').hidePricesForFaculty);
+
 router.use('/auth', loadRoute('../modules/auth/auth.routes'));
 router.use('/users', loadRoute('../modules/users/users.routes'));
 router.use('/roles', loadRoute('../modules/roles/roles.routes'));
@@ -29,6 +32,7 @@ router.use('/work-orders', loadRoute('../modules/work-orders/work-orders.routes'
 router.use('/shipments', loadRoute('../modules/shipments/shipments.routes'));
 router.use('/gate-entry', loadRoute('../modules/gate-entry/gate-entry.routes'));
 router.use('/billing', loadRoute('../modules/billing/billing.routes'));
+router.use('/reports', loadRoute('../modules/reports/reports.routes'));
 router.use('/warranties', loadRoute('../modules/warranties/warranties.routes'));
 router.use('/subscriptions', loadRoute('../modules/subscriptions/subscriptions.routes'));
 router.use('/notifications', loadRoute('../modules/notifications/notifications.routes'));

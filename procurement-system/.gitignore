@@ -8,3 +8,4 @@ build/
 
 # User-uploaded files (runtime data)
 backend/uploads/
+backend/tests/.server.log

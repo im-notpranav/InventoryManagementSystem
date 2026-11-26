@@ -158,7 +158,7 @@ async function monthlyReport(month, dept = null) {
     // Stage times: each step is measured on the requests / deliveries that finished it this month.
     prisma.approvalLog.findMany({
       where: { acted_at: inMonth, action: { in: ['approved', 'rejected'] }, request: scope },
-      select: { acted_at: true, request: { select: { pr_number: true, requested_at: true, approval_logs: { where: { action: 'resubmitted' }, select: { acted_at: true } } } } },
+      select: { acted_at: true, action: true, approver_id: true, request: { select: { pr_number: true, requested_at: true, requested_by: true, approval_logs: { where: { action: 'resubmitted' }, select: { acted_at: true } } } } },
     }),
     prisma.purchaseRequest.findMany({
       where: { ...scope, vendor_rfqs: { some: { sent_at: inMonth } } },
@@ -339,6 +339,9 @@ async function monthlyReport(month, dept = null) {
   if (expiring) insights.push(`${tracker.expiring_subscriptions.length} subscription(s) and ${tracker.expiring_warranties.length} warranty record(s) expire in ${tracker.next_month_label}.`);
   const worst = vendorRows.filter((x) => x.rejection_rate).sort((a, b) => b.rejection_rate - a.rejection_rate)[0];
   if (worst && worst.rejection_rate >= 10) insights.push(`${worst.vendor} had ${worst.rejection_rate}% of shipped goods rejected.`);
+  // HODs may approve their own requests; the report lists them so they can be checked.
+  const selfApproved = decisions.filter((l) => l.action === 'approved' && l.approver_id === l.request.requested_by).map((l) => l.request.pr_number);
+  if (selfApproved.length) insights.push(`${selfApproved.length} request(s) were self-approved by the person who raised them: ${selfApproved.slice(0, 10).join(', ')}${selfApproved.length > 10 ? ', …' : ''}.`);
   if (!insights.length) insights.push('No procurement activity this month.');
 
   return {
@@ -347,6 +350,7 @@ async function monthlyReport(month, dept = null) {
       orders_placed: prs.length, deliveries_received: received.length, committed: committedTotal, paid: paidTotal,
       paid_last_month: prev, change_pct: change, outstanding, on_time_pct: onTime, avg_cycle_days: cycle, overdue_orders: overdue.length,
       cancelled_orders: wosCancelled.length, subscription_spend: subscriptionSpend, expiring_next_month: expiring,
+      self_approved: selfApproved.length, self_approved_refs: selfApproved,
     },
     orders: { list: orders, by_status: byStatus },
     deliveries,

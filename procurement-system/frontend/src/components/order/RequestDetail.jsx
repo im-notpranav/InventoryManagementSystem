@@ -28,7 +28,7 @@ export default function RequestDetail({ requestId, open, onClose, onChanged, onE
   const [pr, setPr] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
-  const [dialog, setDialog] = useState(null); // { kind: 'withdraw' | 'cancel-wo' | 'resend-bill', shipment? }
+  const [dialog, setDialog] = useState(null); // { kind: 'withdraw' | 'cancel-pr' | 'cancel-wo' | 'resend-bill', shipment? }
   const [cancelNext, setCancelNext] = useState('requote');
 
   // Runs a dialog action; errors are shown inside the dialog (ReasonModal), success reloads.
@@ -76,6 +76,8 @@ export default function RequestDetail({ requestId, open, onClose, onChanged, onE
   const mine = pr && pr.requested_by === user?.user_id;
   const canEdit = mine && ['pending', 'rejected'].includes(pr?.status);
   const canWithdraw = mine && ['pending', 'approved', 'rfq_sent'].includes(pr?.status);
+  // C2: the HOD can close a request stuck before a work order (faculty away or left).
+  const canHodCancel = isHod && !mine && ['approved', 'rfq_sent'].includes(pr?.status);
   const canCancelWo = isHod && wo && ['issued', 'in_delivery'].includes(wo.status) && !(wo.shipments || []).some((s) => PAST_GATE.includes(s.status));
 
   return (
@@ -111,9 +113,17 @@ export default function RequestDetail({ requestId, open, onClose, onChanged, onE
                 </section>
               )}
 
-              {isHod && pr.status === 'pending' && <DecisionPanel pr={pr} busy={busy} act={act} />}
+              {isHod && pr.status === 'pending' && <DecisionPanel pr={pr} busy={busy} act={act} own={mine} />}
               {isHod && ['approved', 'rfq_sent'].includes(pr.status) && <RfqPanel pr={pr} busy={busy} act={act} />}
               {pr.quote_submissions?.length > 0 && <QuotesPanel pr={pr} isHod={isHod} busy={busy} act={act} />}
+              {canHodCancel && (
+                <section className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 flex flex-wrap items-center gap-3">
+                  <p className="text-sm text-slate-600 flex-1 min-w-[220px]">
+                    Requester away, or the items are no longer needed? Close this request. {pr.status === 'rfq_sent' ? 'Invited vendors are told the RFQ is cancelled.' : ''}
+                  </p>
+                  <Button size="sm" variant="danger-soft" icon={Ban} onClick={() => setDialog({ kind: 'cancel-pr' })}>Cancel request</Button>
+                </section>
+              )}
 
               {cancelledWos.length > 0 && (
                 <ul className="space-y-1.5">
@@ -200,7 +210,10 @@ export default function RequestDetail({ requestId, open, onClose, onChanged, onE
               </section>
               {pr.approval_logs?.length > 0 && (
                 <section>
-                  <SectionTitle>Decision</SectionTitle>
+                  <SectionTitle aside={pr.self_approved ? <Badge tone="amber">Self-approved</Badge> : null}>Decision</SectionTitle>
+                  {pr.self_approved && (
+                    <p className="mb-2 text-xs text-amber-800">The person who raised this request also approved it. It is flagged in the billing trail and the monthly report.</p>
+                  )}
                   <ul className="space-y-2">
                     {pr.approval_logs.map((l) => (
                       <li key={l.log_id} className="text-xs text-slate-600">
@@ -243,6 +256,17 @@ export default function RequestDetail({ requestId, open, onClose, onChanged, onE
         onSubmit={(reason) => post(() => api.post(`/purchase-requests/${pr.request_id}/withdraw`, { reason }))}
       />
       <ReasonModal
+        open={dialog?.kind === 'cancel-pr'}
+        onClose={() => setDialog(null)}
+        icon={Ban}
+        title={`Cancel ${pr?.pr_number || 'request'}?`}
+        description={`${pr?.user?.name || 'The requester'} is told why.${pr?.status === 'rfq_sent' ? ' Open quotes are rejected and the vendors are told the RFQ is cancelled.' : ''} This cannot be undone.`}
+        label="Reason"
+        placeholder="e.g. Faculty member has left; items no longer needed"
+        confirmText="Cancel request"
+        onSubmit={(reason) => post(() => api.post(`/purchase-requests/${pr.request_id}/cancel`, { reason }))}
+      />
+      <ReasonModal
         open={dialog?.kind === 'cancel-wo'}
         onClose={() => setDialog(null)}
         icon={Ban}
@@ -282,20 +306,25 @@ export default function RequestDetail({ requestId, open, onClose, onChanged, onE
   );
 }
 
-function DecisionPanel({ pr, busy, act }) {
+function DecisionPanel({ pr, busy, act, own }) {
   const [reason, setReason] = useState('');
   return (
     <section className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-3">
       <SectionTitle>Your decision</SectionTitle>
+      {own && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          This is your own request. You may approve it, but it will be marked <b>self-approved</b> in the billing trail and the monthly report.
+        </p>
+      )}
       <Field label="Remarks" hint="Required when rejecting. Shown to the faculty member.">
         <Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Optional for approval" />
       </Field>
       <div className="flex gap-2">
-        <Button variant="success" icon={CheckCircle2} loading={busy === 'approve'}
+        <Button variant="success" icon={CheckCircle2} loading={busy === 'approve'} disabled={Boolean(busy)}
           onClick={() => act('approve', () => api.put(`/purchase-requests/${pr.request_id}/approve`, { comments: reason }), 'Approved')}>
           Approve
         </Button>
-        <Button variant="danger" icon={XCircle} loading={busy === 'reject'} disabled={!reason.trim()}
+        <Button variant="danger" icon={XCircle} loading={busy === 'reject'} disabled={!reason.trim() || Boolean(busy)}
           onClick={() => act('reject', () => api.put(`/purchase-requests/${pr.request_id}/reject`, { reason }), 'Rejected')}>
           Reject
         </Button>

@@ -4,6 +4,7 @@ const prisma = require('../../config/db');
 const { requireAuth, requireRole } = require('../../middleware/auth.middleware');
 const { ok, fail } = require('../../utils/response');
 const { sendWelcomeEmail } = require('../../utils/mailer');
+const { deptWhere } = require('../../utils/orderCycle');
 
 const router = express.Router();
 
@@ -39,7 +40,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
 
     // An HOD sees only the quotes and orders of their own department's requests.
     const deptOnly = role === 'Admin' && department
-      ? { request: { user: { department: { equals: department, mode: 'insensitive' } } } }
+      ? { request: deptWhere(department) }
       : {};
     const vendor = await prisma.vendor.findUnique({
       where: { vendor_id: id },

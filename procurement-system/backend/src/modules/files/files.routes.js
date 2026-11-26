@@ -15,7 +15,7 @@ const UPLOAD_DIR = path.join(__dirname, '../../../uploads');
 // Names written by utils/fileUpload.js: "<timestamp>-<random>.<ext>". No paths.
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-const REQUEST_SELECT = { requested_by: true, user: { select: { department: true } } };
+const REQUEST_SELECT = { requested_by: true, department: true, user: { select: { department: true } } };
 
 // Who may open a file attached to a purchase request's order cycle.
 // pr: { requested_by, user: { department } }; vendorId: the vendor the file belongs to, if any.

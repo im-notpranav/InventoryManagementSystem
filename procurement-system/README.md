@@ -88,7 +88,6 @@ Copy `backend/.env.example` to `backend/.env`. Commonly required values:
 ```env
 DATABASE_URL="postgresql://postgres:yourpassword@localhost:5432/inventbot?schema=public"
 JWT_SECRET="use_a_long_random_secret"
-JWT_EXPIRES_IN="7d"
 PORT=5000
 NODE_ENV=development
 FRONTEND_URL="http://localhost:5173"
@@ -107,7 +106,24 @@ SMTP_FROM_NAME="InventBot"
 # SEED_ADMIN_PASSWORD=...
 ```
 
-See `.env.example` for inline comments and optional seed password overrides.
+See `.env.example` for inline comments, optional limits (`AUTH_RATE_LIMIT`, `GATE_RATE_LIMIT`), session settings (`COOKIE_SECURE`, `TRUST_PROXY`) and backup settings (`BACKUP_DIR`, `BACKUP_KEEP`, `PG_BIN`).
+
+### Tests and backups
+
+```bash
+cd backend
+npm test        # API tests (node:test) on a throwaway <db>_test database
+npm run backup  # pg_dump of the real database to ~/procurement-backups (outside OneDrive)
+```
+
+`npm test` creates `<db>_test`, runs the migrations and the seed, and starts the API on port 5055.
+SMTP is blanked and the scheduler is off, so no email is sent. Then it runs `backend/tests/*.test.js`:
+the whole order cycle, sessions, races, bad input, access rules and each workflow feature.
+The test database is dropped at the end. Set `KEEP_TEST_DB=1` to keep it.
+The real database is never touched.
+
+Before `prisma migrate deploy` on a database you need to keep, run `npm run backup` first.
+Restore with `pg_restore --clean -d <db> <file>.dump`.
 
 ### Demo accounts (after `npm run seed`)
 
@@ -165,20 +181,21 @@ The super admin sees every department.
 
 | Module             | Base path / notes |
 |--------------------|-------------------|
-| Auth               | `POST /api/auth/login`, `GET /api/auth/me`, `GET /api/auth/test-email` (Admin, SMTP check) |
+| Auth               | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/forgot-password`, `GET/POST /api/auth/reset-password/:token`, `GET /api/auth/test-email` (Admin, SMTP check) |
+| My tasks           | `GET /api/tasks` (what the signed-in person must do next, per role) |
 | Users              | `/api/users` |
 | Roles              | `/api/roles` |
 | Products           | `/api/products`, `/api/categories` |
 | Warehouses         | `/api/warehouses` |
-| Inventory          | `/api/inventory` |
+| Inventory          | `/api/inventory`, `POST /:id/issue`, `GET /:id/movements` |
 | Vendors            | `/api/vendors` |
 | Purchase requests  | `/api/purchase-requests` |
 | Purchase orders    | `/api/purchase-orders` |
 | RFQ                | `/api/rfq` |
 | Quotations         | `/api/quotations` |
 | Work orders        | `/api/work-orders` |
-| Gate entry         | `/api/gate-entry` |
-| Billing            | `/api/billing` |
+| Gate entry         | `/api/gate-entry` (lookup, check with code/QR proof, `POST /:id/exit`, `GET /inside`) |
+| Billing            | `/api/billing`, `GET /summary` (accountant dashboard) |
 | Goods receipts     | `/api/goods-receipts` |
 | Invoices           | `/api/invoices` |
 | Warranties         | `/api/warranties` |
@@ -186,7 +203,9 @@ The super admin sees every department.
 | Notifications      | `/api/notifications` |
 | Chatbot            | `POST /api/chatbot/message` |
 
-Most write routes require a valid JWT (`Authorization: Bearer <token>`) and the appropriate role.
+Protected routes need the session cookie (`ps_sid`, set by login) and the right role.
+Every non-GET request must also send `X-Requested-With: XMLHttpRequest` (CSRF guard).
+The frontend's axios client does both.
 
 ## Chatbot
 
@@ -254,11 +273,22 @@ procurement-system/
 
 ## Security
 
-- Password hashing with bcrypt
-- JWT access tokens (configurable expiry via `JWT_EXPIRES_IN`)
-- RBAC on protected routes
-- Audit logging for sensitive writes (where implemented)
-- Rate limiting on the API (where configured)
+- Password hashing with bcrypt. Every failed login gives the same message and takes the same time.
+- 5 wrong passwords lock the account for 15 minutes.
+- Sessions are a signed httpOnly cookie (SameSite=Lax, path `/api`, Secure in production).
+  - Idle limit: 30 minutes (watchman 4 hours). The app warns one minute before.
+  - Absolute limit: 12 hours.
+  - A password change, password reset, deactivation or admin reset ends every session of that user.
+  - Logout ends that session on the server too, so a copied cookie stops working. Other devices stay signed in.
+- Forgot password: a one-time link, valid for 30 minutes. Only a SHA-256 hash of the token is stored.
+- CSRF guard: non-GET requests need `X-Requested-With`.
+- RBAC and department scoping on every route. Prices are hidden from faculty and the watchman.
+- Gate entry needs proof: the 6-digit code or the QR from the driver's pass. A double tap is refused.
+- Status changes are guarded against races (conditional updates and row locks).
+- Uploads: random names, extension and magic-byte checks, and the file is deleted when the request fails.
+  Files are served only through `/api/files` after an access check.
+- Input bounds on quantities, prices, dates and text length. 500 errors never show internals.
+- Audit logging for logins and sensitive writes. Rate limits on login, reset and gate codes.
 - Secrets only in environment variables — never commit `.env`
 
 ## License

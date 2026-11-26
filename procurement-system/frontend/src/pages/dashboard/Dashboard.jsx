@@ -13,6 +13,8 @@ import { fmtDate, timeAgo, dataOf, fmtINR } from '../../lib/utils';
 import { statusMeta } from '../../lib/status';
 import { DOT } from '../../components/ui/Badge';
 import HodInsights from '../../components/dashboard/HodInsights';
+import MyTasks from '../../components/dashboard/MyTasks';
+import AccountantDashboard from '../../components/dashboard/AccountantDashboard';
 
 const ICON_TONE = {
   amber: 'bg-amber-50 text-amber-600',
@@ -33,7 +35,13 @@ const greeting = () => {
   return 'Good evening';
 };
 
+// The accountant gets a billing-first home; HODs and faculty get the order overview.
 export default function Dashboard() {
+  const { user } = useAuth();
+  return user?.role === 'Accountant' ? <AccountantDashboard /> : <StaffDashboard />;
+}
+
+function StaffDashboard() {
   const { user, isAdmin, canSeePrices } = useAuth();
   const navigate = useNavigate();
   const openChat = useChatbotStore((s) => s.open);
@@ -170,6 +178,8 @@ export default function Dashboard() {
           </div>
         </div>
       </section>
+
+      <MyTasks />
 
       {/* KPI row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

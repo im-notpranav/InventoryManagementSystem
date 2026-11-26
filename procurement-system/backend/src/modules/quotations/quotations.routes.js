@@ -7,7 +7,9 @@ const { requireAuth, requireRole } = require('../../middleware/auth.middleware')
 const upload = require('../../utils/fileUpload');
 const { ok, fail } = require('../../utils/response');
 const { generateWONumber } = require('../../utils/generateNumbers');
-const { FRONTEND_URL, canManageRequest, notify } = require('../../utils/orderCycle');
+const { FRONTEND_URL, canManageRequest, notify, requestDept } = require('../../utils/orderCycle');
+
+const { MAX_UNIT_PRICE, moneyIn, dateIn, text } = require('../../utils/validate');
 
 const router = express.Router();
 
@@ -72,22 +74,25 @@ router.post('/submit', requireAuth, requireRole('Vendor'), upload.single('quotat
     if (pr.status !== 'rfq_sent') return fail(res, 'This RFQ is no longer accepting quotations', 400);
     if (isClosed(pr)) return fail(res, 'Quotations closed for this request', 400);
 
-    const delivery = new Date(req.body.expected_delivery);
-    if (Number.isNaN(delivery.getTime())) return fail(res, 'Expected delivery date is required', 400);
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    if (delivery < today) return fail(res, 'Expected delivery date cannot be in the past', 400);
+    if (!req.body.expected_delivery) return fail(res, 'Expected delivery date is required', 400);
+    const delivery = dateIn(req.body.expected_delivery, { futureDays: 2 * 365 });
+    if (!delivery) return fail(res, 'Expected delivery date must be between today and 2 years ahead', 400);
 
     const priced = parseJson(req.body.items, []);
-    const priceById = new Map(priced.map((p) => [parseId(p.request_item_id), parseFloat(p.unit_price)]));
+    const priceById = new Map((Array.isArray(priced) ? priced : [])
+      .filter((p) => p && typeof p === 'object')
+      .map((p) => [parseId(p.request_item_id), moneyIn(p.unit_price, MAX_UNIT_PRICE)]));
     const lines = [];
     for (const item of pr.items) {
       const price = priceById.get(item.item_id);
-      if (!Number.isFinite(price) || price <= 0) return fail(res, 'Enter a price greater than 0 for every item', 400);
+      if (price == null) {
+        return fail(res, `Enter a price for every item: more than 0, at most 2 decimals, up to ₹${MAX_UNIT_PRICE.toLocaleString('en-IN')} per unit`, 400);
+      }
       lines.push({ request_item_id: item.item_id, unit_price: price, qty: item.quantity });
     }
     const total = Math.round(lines.reduce((s, l) => s + l.unit_price * l.qty, 0) * 100) / 100;
 
-    const existing = await prisma.vendorQuoteSubmission.findFirst({ where: { request_id: requestId, vendor_id: vendorId } });
+    let existing = await prisma.vendorQuoteSubmission.findFirst({ where: { request_id: requestId, vendor_id: vendorId } });
     if (existing && existing.status !== 'pending') return fail(res, 'This quotation has already been decided', 400);
     const fileUrl = req.file ? `/uploads/${req.file.filename}` : existing?.quotation_file_url;
     if (!fileUrl) return fail(res, 'Attach your quotation PDF', 400);
@@ -96,11 +101,22 @@ router.post('/submit', requireAuth, requireRole('Vendor'), upload.single('quotat
       quotation_file_url: fileUrl,
       total_price: total,
       expected_delivery: delivery,
-      notes: req.body.notes?.trim() || null,
+      notes: text(req.body.notes, 2000) || null,
     };
     const itemRows = lines.map(({ request_item_id, unit_price }) => ({ request_item_id, unit_price }));
 
     const submission = await prisma.$transaction(async (tx) => {
+      // Share-lock the request: a quote selection (which updates this row) waits for this
+      // save, and this save sees a selection that already happened. Lock this vendor's RFQ
+      // rows so two quick first submits cannot create two quotations.
+      const [row] = await tx.$queryRaw`SELECT status, rfq_closes_at FROM "PurchaseRequest" WHERE request_id = ${requestId} FOR SHARE`;
+      if (!row || row.status !== 'rfq_sent' || (row.rfq_closes_at && row.rfq_closes_at <= new Date())) {
+        throw Object.assign(new Error('This RFQ is no longer accepting quotations'), { status: 400 });
+      }
+      await tx.$queryRaw`SELECT rfq_id FROM "VendorRFQ" WHERE request_id = ${requestId} AND vendor_id = ${vendorId} FOR UPDATE`;
+      const current = await tx.vendorQuoteSubmission.findFirst({ where: { request_id: requestId, vendor_id: vendorId } });
+      if (current && current.status !== 'pending') throw Object.assign(new Error('This quotation has already been decided'), { status: 400 });
+      if (current && !existing) existing = current;
       if (existing) {
         await tx.quotationItem.deleteMany({ where: { submission_id: existing.submission_id } });
         return tx.vendorQuoteSubmission.update({
@@ -118,7 +134,10 @@ router.post('/submit', requireAuth, requireRole('Vendor'), upload.single('quotat
     });
 
     return ok(res, submission, existing ? 'Quotation updated' : 'Quotation submitted');
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 // ── POST /:id/select — HOD picks the winning quotation ──────
@@ -152,10 +171,10 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
     // invited vendors who have not quoted are told it is closed.
     const noQuote = pr.vendor_rfqs.filter((r) => !pr.quote_submissions.some((s) => s.vendor_id === r.vendor_id));
 
-    const terms = String(req.body.terms || '').trim() || null;
+    const terms = text(req.body.terms, 3000) || null;
     const now = new Date();
     const deadline = sub.expected_delivery || pr.required_date || new Date(Date.now() + 14 * 864e5);
-    const woNumber = await generateWONumber(pr.user?.department);
+    const woNumber = await generateWONumber(requestDept(pr));
 
     const wo = await prisma.$transaction(async (tx) => {
       // Claim the request first. The guarded update locks the row, so a second select
@@ -171,6 +190,9 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
         data: { status: 'selected', reviewed_at: now, reviewed_by: req.user.user_id },
       });
       if (picked.count === 0) throw Object.assign(new Error('This quotation is no longer open'), { status: 409 });
+      // Read the quote again inside the transaction: a revision saved a moment before
+      // the selection is the one the work order is built from.
+      const fresh = await tx.vendorQuoteSubmission.findUnique({ where: { submission_id: sub.submission_id } });
       await tx.vendorQuoteSubmission.updateMany({
         where: { request_id: pr.request_id, submission_id: { not: sub.submission_id }, status: 'pending' },
         data: { status: 'rejected', admin_remarks: 'Another quotation was selected', reviewed_at: now, reviewed_by: req.user.user_id },
@@ -182,8 +204,8 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
           request_id: pr.request_id,
           vendor_id: sub.vendor_id,
           created_by: req.user.user_id,
-          agreed_price: sub.total_price,
-          delivery_deadline: deadline,
+          agreed_price: fresh.total_price,
+          delivery_deadline: fresh.expected_delivery || deadline,
           terms,
           status: 'issued',
         },
@@ -204,7 +226,7 @@ router.post('/:id/select', requireAuth, requireRole('Admin'), async (req, res, n
           ['Work order', wo.wo_number],
           ['Items', pr.items.map((i) => `${i.product.name} × ${i.quantity}`).join(', ')],
           ['Amount', `₹${Number(wo.agreed_price).toLocaleString('en-IN')}`],
-          ['Deliver by', deadline.toDateString()],
+          ['Deliver by', new Date(wo.delivery_deadline).toDateString()],
           ['Terms', terms],
         ],
         cta: { label: 'Open work order', url: portal },

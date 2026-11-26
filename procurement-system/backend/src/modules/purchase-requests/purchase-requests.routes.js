@@ -12,10 +12,18 @@ const {
   hodsFor, notify, newInviteToken,
 } = require('../../utils/orderCycle');
 
+const { MAX_QTY, intIn, dateIn, text } = require('../../utils/validate');
+
 const router = express.Router();
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const INVITE_DAYS = 30;
+const MAX_ITEMS = 100;
+const MAX_RFQ_RECIPIENTS = 50;
+
+// An HOD (or the super admin) who raised a request and approved it themselves. Allowed,
+// but flagged in the request, the billing trail and the reports.
+const selfApproved = (pr) => (pr.approval_logs || []).some((l) => l.action === 'approved' && l.approver_id === pr.requested_by);
 
 const LIST_INCLUDE = {
   user: { select: { user_id: true, name: true, email: true, department: true } },
@@ -74,11 +82,11 @@ async function loadForManage(req, res) {
 router.get('/', requireAuth, requireRole('Department User', 'Admin', 'Accountant'), async (req, res, next) => {
   try {
     const where = { ...requestScope(req.user) };
-    if (req.query.status) where.status = { in: String(req.query.status).split(',') };
+    if (req.query.status) where.status = { in: String(req.query.status).split(',').slice(0, 20) };
     const data = await prisma.purchaseRequest.findMany({
       where, include: LIST_INCLUDE, orderBy: { requested_at: 'desc' },
     });
-    return ok(res, data);
+    return ok(res, data.map((pr) => ({ ...pr, self_approved: selfApproved(pr) })));
   } catch (err) { next(err); }
 });
 
@@ -90,6 +98,7 @@ router.get('/:id', requireAuth, async (req, res, next) => {
     const pr = await prisma.purchaseRequest.findUnique({ where: { request_id: id }, include: DETAIL_INCLUDE });
     if (!pr) return fail(res, 'Purchase request not found', 404);
     if (!canViewRequest(req.user, pr)) return fail(res, 'Access denied', 403);
+    pr.self_approved = selfApproved(pr);
     // Faculty sees only the chosen vendor: no competing quotes, no invited-vendor list, no prices.
     if (req.user.role === 'Department User') {
       pr.vendor_rfqs = [];
@@ -104,18 +113,23 @@ router.get('/:id', requireAuth, async (req, res, next) => {
 function readRequestForm(body) {
   const items = parseJson(body.items, null);
   if (!Array.isArray(items) || items.length === 0) return { error: 'Add at least one item' };
+  if (items.length > MAX_ITEMS) return { error: `A request can hold at most ${MAX_ITEMS} items` };
 
-  const requiredDate = body.required_date ? new Date(body.required_date) : null;
-  if (!requiredDate || Number.isNaN(requiredDate.getTime())) return { error: 'Required-by date is required' };
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  if (requiredDate < today) return { error: 'Required-by date cannot be in the past' };
+  if (!body.required_date) return { error: 'Required-by date is required' };
+  const requiredDate = dateIn(body.required_date, { futureDays: 3 * 365 });
+  if (!requiredDate) return { error: 'Required-by date must be between today and 3 years ahead' };
 
+  const seen = new Set();
   for (const [i, item] of items.entries()) {
-    const qty = parseInt(item.quantity, 10);
-    if (!Number.isInteger(qty) || qty < 1) return { error: `Item ${i + 1}: quantity must be at least 1` };
-    if (!parseId(item.product_id) && !item.new_product?.name?.trim()) {
-      return { error: `Item ${i + 1}: pick a product or enter a new product name` };
-    }
+    if (!item || typeof item !== 'object') return { error: `Item ${i + 1} is not valid` };
+    const qty = intIn(item.quantity, 1, MAX_QTY);
+    if (qty == null) return { error: `Item ${i + 1}: quantity must be a whole number from 1 to ${MAX_QTY.toLocaleString('en-IN')}` };
+    const pid = parseId(item.product_id);
+    const newName = text(item.new_product?.name, 200);
+    if (!pid && !newName) return { error: `Item ${i + 1}: pick a product or enter a new product name` };
+    const key = pid ? `p${pid}` : `n${newName.toLowerCase()}`;
+    if (seen.has(key)) return { error: `Item ${i + 1} repeats an earlier item. Combine them into one line.` };
+    seen.add(key);
   }
   return { items, requiredDate };
 }
@@ -138,14 +152,14 @@ async function buildItemRows(tx, items) {
         data: {
           category_id: general.category_id,
           sku: `PROD-${Date.now().toString(36).toUpperCase()}-${rows.length}`,
-          name: item.new_product.name.trim(),
-          unit: item.new_product.unit?.trim() || 'piece',
+          name: text(item.new_product.name, 200),
+          unit: text(item.new_product.unit, 30) || 'piece',
           unit_price: 0,
         },
       });
       productId = created.product_id;
     }
-    rows.push({ product_id: productId, quantity: parseInt(item.quantity, 10), notes: item.notes?.trim() || null });
+    rows.push({ product_id: productId, quantity: intIn(item.quantity, 1, MAX_QTY), notes: text(item.notes, 500) || null });
   }
   return rows;
 }
@@ -219,6 +233,10 @@ router.put('/:id', requireAuth, requireRole('Department User', 'Admin'), upload.
 
     // A pending or rejected request has no quotes or deliveries yet, so its items can be replaced.
     const updated = await prisma.$transaction(async (tx) => {
+      // Claim the request: if the HOD approved it a moment ago, stop instead of replacing
+      // the items of an approved request.
+      const still = await tx.purchaseRequest.updateMany({ where: { request_id: id, status: pr.status }, data: { status: pr.status } });
+      if (!still.count) throw Object.assign(new Error('The request changed while you were editing. Reload and try again.'), { status: 409 });
       const rows = await buildItemRows(tx, form.items);
       await tx.purchaseRequestItem.deleteMany({ where: { request_id: id } });
       if (resubmit) {
@@ -276,43 +294,96 @@ router.post('/:id/withdraw', requireAuth, requireRole('Department User', 'Admin'
         : ['wo_issued', 'in_delivery'].includes(pr.status) ? 'A work order is already issued. Ask the HOD to cancel it.'
           : `A ${pr.status} request cannot be withdrawn`, 400);
     }
-    const reason = String(req.body.reason || '').trim() || null;
-    const now = new Date();
-    await prisma.$transaction([
-      prisma.purchaseRequest.update({
-        where: { request_id: id },
-        data: { status: 'withdrawn', withdrawn_at: now, ...(pr.rfq_closes_at && pr.rfq_closes_at > now ? { rfq_closes_at: now } : {}) },
-      }),
-      prisma.vendorQuoteSubmission.updateMany({
-        where: { request_id: id, status: 'pending' },
-        data: { status: 'rejected', admin_remarks: 'The request was withdrawn', reviewed_at: now },
-      }),
-      prisma.approvalLog.create({ data: { request_id: id, approver_id: req.user.user_id, action: 'withdrawn', comments: reason } }),
-    ]);
+    const reason = text(req.body.reason, 1000) || null;
+    await closeRequest(pr, { status: 'withdrawn', by: req.user, reason, from: WITHDRAWABLE, remark: 'The request was withdrawn' });
 
     notify(await hodsFor(pr.department || pr.user?.department), {
       type: 'pr_withdrawn',
       message: `${pr.pr_number} was withdrawn by ${req.user.name}${reason ? `: ${reason}` : ''}`,
       link: `/purchase-requests?id=${id}`,
     });
-    if (pr.status === 'rfq_sent') {
-      const vendors = [...new Map(pr.vendor_rfqs.map((r) => [r.vendor.vendor_id, r.vendor])).values()];
-      for (const v of vendors) {
-        notify([{ user_id: v.user_id || undefined, email: v.email }], {
-          type: 'rfq_closed',
-          message: `The RFQ for ${pr.pr_number} was cancelled`,
-          link: '/vendor-portal',
-          email: {
-            subject: `RFQ cancelled: ${pr.pr_number}`,
-            heading: 'This request for quotation was cancelled',
-            intro: 'The department withdrew the request, so no vendor will be selected. Thank you for your interest.',
-            rows: [['Reference', pr.pr_number]],
-          },
-        });
-      }
-    }
+    if (pr.status === 'rfq_sent') tellVendorsRfqCancelled(pr);
     return ok(res, null, `${pr.pr_number} withdrawn`);
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
+});
+
+// Close a request that has no work order yet: guarded, so it cannot race an approval,
+// an RFQ send or a quote selection. Open quotes are rejected.
+async function closeRequest(pr, { status, by, reason, from, remark }) {
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    const claimed = await tx.purchaseRequest.updateMany({
+      where: { request_id: pr.request_id, status: { in: from } },
+      data: { status, ...(status === 'withdrawn' ? { withdrawn_at: now } : {}), ...(pr.rfq_closes_at && pr.rfq_closes_at > now ? { rfq_closes_at: now } : {}) },
+    });
+    if (!claimed.count) throw Object.assign(new Error('The request changed a moment ago. Reload to see its current status.'), { status: 409 });
+    await tx.vendorQuoteSubmission.updateMany({
+      where: { request_id: pr.request_id, status: 'pending' },
+      data: { status: 'rejected', admin_remarks: remark, reviewed_at: now },
+    });
+    await tx.approvalLog.create({ data: { request_id: pr.request_id, approver_id: by.user_id, action: status, comments: reason } });
+  });
+}
+
+function tellVendorsRfqCancelled(pr) {
+  const vendors = [...new Map(pr.vendor_rfqs.map((r) => [r.vendor.vendor_id, r.vendor])).values()];
+  for (const v of vendors) {
+    notify([{ user_id: v.user_id || undefined, email: v.email }], {
+      type: 'rfq_closed',
+      message: `The RFQ for ${pr.pr_number} was cancelled`,
+      link: '/vendor-portal',
+      email: {
+        subject: `RFQ cancelled: ${pr.pr_number}`,
+        heading: 'This request for quotation was cancelled',
+        intro: 'The department cancelled the request, so no vendor will be selected. Thank you for your interest.',
+        rows: [['Reference', pr.pr_number]],
+      },
+    });
+  }
+}
+
+// ── POST /:id/cancel — HOD closes a stuck request (approved / RFQ sent, no work order) ──
+// For when the faculty member is away or has left. body: { reason }
+const HOD_CANCELLABLE = ['approved', 'rfq_sent'];
+router.post('/:id/cancel', requireAuth, requireRole('Admin'), async (req, res, next) => {
+  try {
+    const id = parseId(req.params.id);
+    if (!id) return fail(res, 'Invalid request ID', 400);
+    const pr = await prisma.purchaseRequest.findUnique({
+      where: { request_id: id },
+      include: { user: true, vendor_rfqs: { include: { vendor: { select: { vendor_id: true, user_id: true, email: true } } } } },
+    });
+    if (!pr) return fail(res, 'Purchase request not found', 404);
+    if (!canManageRequest(req.user, pr)) return fail(res, 'This request belongs to another department', 403);
+    if (!HOD_CANCELLABLE.includes(pr.status)) {
+      return fail(res, pr.status === 'pending' ? 'Reject a pending request instead of cancelling it'
+        : ['wo_issued', 'in_delivery'].includes(pr.status) ? 'A work order is issued. Cancel the work order instead.'
+          : `A ${pr.status} request cannot be cancelled`, 400);
+    }
+    const reason = text(req.body.reason, 1000);
+    if (!reason) return fail(res, 'Give a reason so the requester knows why', 400);
+
+    await closeRequest(pr, { status: 'cancelled', by: req.user, reason, from: HOD_CANCELLABLE, remark: 'The request was cancelled by the HOD' });
+    notify([pr.user], {
+      type: 'pr_cancelled',
+      message: `${pr.pr_number} was cancelled by ${req.user.name}: ${reason}`,
+      link: `/purchase-requests?id=${id}`,
+      email: {
+        subject: `${pr.pr_number} cancelled`,
+        heading: 'Your request was cancelled',
+        rows: [['Request', pr.pr_number], ['By', req.user.name], ['Reason', reason]],
+        cta: { label: 'Open request', url: `${FRONTEND_URL()}/purchase-requests?id=${id}` },
+      },
+    });
+    if (pr.status === 'rfq_sent') tellVendorsRfqCancelled(pr);
+    return ok(res, null, `${pr.pr_number} cancelled`);
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 // ── PUT /:id/approve | /:id/reject — HOD of the department ──
@@ -322,18 +393,21 @@ async function decide(req, res, next, action) {
     if (!pr) return;
     if (pr.status !== 'pending') return fail(res, `Request is already ${pr.status}`, 400);
 
-    const comments = String(req.body.comments || req.body.reason || '').trim() || null;
+    const comments = text(req.body.comments || req.body.reason, 1000) || null;
     if (action === 'rejected' && !comments) return fail(res, 'Give a reason for rejection', 400);
 
-    await prisma.$transaction([
-      prisma.purchaseRequest.update({
-        where: { request_id: pr.request_id },
+    await prisma.$transaction(async (tx) => {
+      // Guarded: a second HOD tab, or the requester withdrawing at the same moment, loses.
+      const claimed = await tx.purchaseRequest.updateMany({
+        where: { request_id: pr.request_id, status: 'pending' },
         data: { status: action, admin_remarks: comments },
-      }),
-      prisma.approvalLog.create({
+      });
+      if (!claimed.count) throw Object.assign(new Error('This request was already decided or withdrawn'), { status: 409 });
+      await tx.approvalLog.create({
         data: { request_id: pr.request_id, approver_id: req.user.user_id, action, comments },
-      }),
-    ]);
+      });
+    });
+    const self = action === 'approved' && pr.requested_by === req.user.user_id;
 
     notify([pr.user], {
       type: `pr_${action}`,
@@ -346,8 +420,11 @@ async function decide(req, res, next, action) {
       },
     });
 
-    return ok(res, null, `Request ${action}`);
-  } catch (err) { next(err); }
+    return ok(res, null, self ? 'Request approved (self-approved, flagged in the trail)' : `Request ${action}`);
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 }
 
 router.put('/:id/approve', requireAuth, requireRole('Admin'), (req, res, next) => decide(req, res, next, 'approved'));
@@ -364,14 +441,25 @@ router.post('/:id/rfq', requireAuth, requireRole('Admin'), async (req, res, next
     if (!['approved', 'rfq_sent'].includes(pr.status)) return fail(res, 'Only approved requests can be sent to vendors', 400);
 
     const closesAt = new Date(req.body.closes_at);
-    if (Number.isNaN(closesAt.getTime())) return fail(res, 'Set a closing date for quotations', 400);
+    if (!req.body.closes_at || Number.isNaN(closesAt.getTime())) return fail(res, 'Set a closing date for quotations', 400);
     if (closesAt <= new Date()) return fail(res, 'Closing date must be in the future', 400);
+    if (closesAt.getTime() > Date.now() + 365 * 864e5) return fail(res, 'Closing date must be within a year', 400);
 
-    const vendorIds = [...new Set((req.body.vendor_ids || []).map(parseId).filter(Boolean))];
-    const emails = [...new Set((req.body.emails || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean))];
+    const list = (v) => (Array.isArray(v) ? v : []);
+    const vendorIds = [...new Set(list(req.body.vendor_ids).map(parseId).filter(Boolean))];
+    const emails = [...new Set(list(req.body.emails).map((e) => text(e, 254).toLowerCase()).filter(Boolean))];
     const badEmail = emails.find((e) => !EMAIL_RE.test(e));
     if (badEmail) return fail(res, `Invalid email: ${badEmail}`, 400);
     if (!vendorIds.length && !emails.length) return fail(res, 'Pick at least one vendor or enter an email', 400);
+    if (vendorIds.length + emails.length > MAX_RFQ_RECIPIENTS) return fail(res, `Send to at most ${MAX_RFQ_RECIPIENTS} vendors at a time`, 400);
+    // Staff accounts cannot be invited as vendors (their login would be blocked).
+    if (emails.length) {
+      const staff = await prisma.user.findFirst({
+        where: { email: { in: emails, mode: 'insensitive' }, role: { role_name: { not: 'Vendor' } } },
+        select: { email: true },
+      });
+      if (staff) return fail(res, `${staff.email} belongs to a college account, not a vendor`, 400);
+    }
 
     const vendors = [];
     for (const id of vendorIds) {
@@ -391,6 +479,14 @@ router.post('/:id/rfq', requireAuth, requireRole('Admin'), async (req, res, next
       if (!vendors.some((x) => x.vendor_id === v.vendor_id)) vendors.push(v);
     }
 
+    // Claim the request before any email goes out. Guarded, so a withdrawal or a quote
+    // selection that landed meanwhile is not undone by flipping the status back.
+    const claimed = await prisma.purchaseRequest.updateMany({
+      where: { request_id: pr.request_id, status: { in: ['approved', 'rfq_sent'] } },
+      data: { status: 'rfq_sent', rfq_closes_at: closesAt },
+    });
+    if (!claimed.count) return fail(res, 'The request changed a moment ago (withdrawn or a vendor was chosen). Reload it.', 409);
+
     const sent = [];
     for (const v of vendors) {
       const existing = await prisma.vendorRFQ.findFirst({ where: { request_id: pr.request_id, vendor_id: v.vendor_id } });
@@ -400,10 +496,12 @@ router.post('/:id/rfq', requireAuth, requireRole('Admin'), async (req, res, next
         });
       }
 
-      // Vendors without a login get (or refresh) an invite link.
+      // Vendors without a login get an invite link. A still-valid link is reused (and its
+      // expiry extended), so the links in earlier RFQ emails keep working (C1).
       let link = `${FRONTEND_URL()}/vendor-portal`;
       if (!v.user_id) {
-        const token = newInviteToken();
+        const valid = v.invite_token && v.invite_expires_at && v.invite_expires_at > new Date();
+        const token = valid ? v.invite_token : newInviteToken();
         await prisma.vendor.update({
           where: { vendor_id: v.vendor_id },
           data: { invite_token: token, invite_expires_at: new Date(Date.now() + INVITE_DAYS * 864e5) },
@@ -429,11 +527,6 @@ router.post('/:id/rfq', requireAuth, requireRole('Admin'), async (req, res, next
       });
       sent.push({ vendor_id: v.vendor_id, vendor_name: v.vendor_name, email: v.email, invited: !v.user_id, new: !existing });
     }
-
-    await prisma.purchaseRequest.update({
-      where: { request_id: pr.request_id },
-      data: { status: 'rfq_sent', rfq_closes_at: closesAt },
-    });
 
     return ok(res, sent, `RFQ sent to ${sent.length} vendor(s)`);
   } catch (err) { next(err); }

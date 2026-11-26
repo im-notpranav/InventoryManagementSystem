@@ -1,5 +1,5 @@
 // Uploaded files are not public. They are fetched from /api/files/:name with the
-// login token, then shown in a new tab from a local blob URL.
+// session cookie, then shown in a new tab from a local blob URL.
 import api from '../api/axios';
 
 /** File name part of a stored upload path ("/uploads/x.pdf" → "x.pdf"). */

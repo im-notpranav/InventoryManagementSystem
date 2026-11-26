@@ -12,10 +12,16 @@ const dbReady = prisma.$connect().catch((err) => console.error('[DB] Connection 
 
 const routes = require('./src/routes/index');
 const { errorMiddleware } = require('./src/middleware/error.middleware');
+const { requireAjaxHeader } = require('./src/middleware/auth.middleware');
+const { cleanupFailedUploads, rejectHugeStrings } = require('./src/middleware/request.middleware');
 const { startScheduler } = require('./src/utils/scheduler');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+app.disable('x-powered-by');
+// The API sits behind the Vite dev server (or a reverse proxy) on the same machine.
+// Trust X-Forwarded-For only from loopback, so rate limits see the real device address.
+app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -37,7 +43,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'X-Requested-With', 'X-Background'],
 }));
 
 // One page view fires 5-8 calls (data + sidebar badge + notifications), so a
@@ -52,8 +58,11 @@ const apiLimiter = rateLimit({
 
 app.use('/api/', apiLimiter);
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '200kb' }));
+app.use(express.urlencoded({ extended: true, limit: '200kb' }));
+// CSRF guard for cookie sessions, a cap on text field length, and removal of files
+// uploaded with a request that then failed.
+app.use('/api', requireAjaxHeader, cleanupFailedUploads, rejectHugeStrings);
 // Uploads are NOT public: they are served by GET /api/files/:name after an access check.
 
 app.use('/api', routes);
@@ -66,5 +75,6 @@ app.use(errorMiddleware);
 app.listen(PORT, async () => {
   await dbReady;
   console.log(`Backend running on http://localhost:${PORT} (ready in ${Date.now() - bootStart} ms)`);
-  startScheduler();
+  // Tests run with DISABLE_SCHEDULER=1 so no reminder or report job fires mid-test.
+  if (process.env.DISABLE_SCHEDULER !== '1') startScheduler();
 });

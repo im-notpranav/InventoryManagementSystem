@@ -73,6 +73,7 @@ export const NAV = {
     {
       section: 'Finance',
       items: [
+        { label: 'Dashboard', icon: LayoutDashboard, to: '/dashboard', hint: 'Bills waiting, unpaid balances, this month' },
         { label: 'Bills & Payments', icon: Receipt, to: '/billing' },
         { label: 'Reports', icon: FileBarChart, to: '/reports' },
       ],

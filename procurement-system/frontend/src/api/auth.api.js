@@ -1,20 +1,11 @@
-import axios from 'axios'
+// Auth calls share the main client, so they send the session cookie and CSRF header.
+import api from './axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api'
+export const login = (data) => api.post('/auth/login', data);
+export const logout = () => api.post('/auth/logout');
+export const me = () => api.get('/auth/me');
+export const forgotPassword = (email) => api.post('/auth/forgot-password', { email });
+export const checkResetToken = (token) => api.get(`/auth/reset-password/${token}`);
+export const resetPassword = (token, password) => api.post(`/auth/reset-password/${token}`, { password });
 
-const API = axios.create({
-  baseURL: API_BASE,
-  withCredentials: true,
-})
-
-API.interceptors.request.use((config) => {
-  const token =
-    localStorage.getItem('inventbot_token') || localStorage.getItem('token')
-  if (token) config.headers.Authorization = `Bearer ${token}`
-  return config
-})
-
-export const login = (data) => API.post('/auth/login', data)
-export const register = (data) => API.post('/auth/register', data)
-
-export default API
+export default api;

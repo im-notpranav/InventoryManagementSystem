@@ -18,6 +18,7 @@ const PAGES = {
   GoodsReviewPage: () => import('./pages/goods-review/GoodsReview'),
   WorkOrderPrintPage: () => import('./pages/work-orders/WorkOrderPrint'),
   VendorInvitePage: () => import('./pages/auth/VendorInvite'),
+  PasswordResetPages: () => import('./pages/auth/PasswordReset'),
   QuotationsPage: () => import('./pages/quotations/QuotationsPage'),
   UsersPage: () => import('./pages/users/UsersPage'),
   ChatbotPage: () => import('./pages/chatbot/Chatbot'),
@@ -37,7 +38,7 @@ const ROLE_PAGES = {
   'Department User': ['Dashboard', 'PurchaseRequestPage', 'GoodsReviewPage', 'InventoryPage', 'WarrantiesPage', 'ChatbotPage', 'NotificationsPage', 'SettingsPage'],
   Vendor: ['VendorPortalPage', 'NotificationsPage', 'SettingsPage'],
   Watchman: ['GateEntryPage', 'NotificationsPage', 'SettingsPage'],
-  Accountant: ['BillingPage', 'ReportsPage', 'NotificationsPage', 'SettingsPage'],
+  Accountant: ['Dashboard', 'BillingPage', 'ReportsPage', 'NotificationsPage', 'SettingsPage'],
 };
 
 const prefetched = new Set();
@@ -59,6 +60,8 @@ const {
   VendorInvitePage, QuotationsPage, UsersPage, ChatbotPage, VendorPortalPage, GateEntryPage, BillingPage,
   WorkOrdersPage, WarrantiesPage, NotificationsPage, SettingsPage, ReportsPage,
 } = Object.fromEntries(Object.entries(PAGES).map(([name, load]) => [name, lazy(load)]));
+const ForgotPasswordPage = lazy(() => PAGES.PasswordResetPages().then((m) => ({ default: m.ForgotPassword })));
+const ResetPasswordPage = lazy(() => PAGES.PasswordResetPages().then((m) => ({ default: m.ResetPassword })));
 
 const ALL_ROLES = ['Admin', 'Department User', 'Vendor', 'Watchman', 'Accountant'];
 
@@ -87,6 +90,8 @@ export default function AppRouter() {
       <Route path="/login" element={<Login />} />
       <Route path="/admin/users" element={<Navigate to="/users" replace />} />
       <Route path="/vendor-invite/:token" element={<Suspense fallback={<RouteLoader />}><VendorInvitePage /></Suspense>} />
+      <Route path="/forgot-password" element={<Suspense fallback={<RouteLoader />}><ForgotPasswordPage /></Suspense>} />
+      <Route path="/reset-password/:token" element={<Suspense fallback={<RouteLoader />}><ResetPasswordPage /></Suspense>} />
       <Route
         path="/work-orders/:id/print"
         element={<ProtectedRoute>{page(['Admin', 'Department User', 'Vendor', 'Accountant'], <WorkOrderPrintPage />)}</ProtectedRoute>}
@@ -102,7 +107,7 @@ export default function AppRouter() {
       >
         <Route index element={<RoleBasedRedirect />} />
 
-        <Route path="dashboard" element={page(['Admin', 'Department User'], <Dashboard />)} />
+        <Route path="dashboard" element={page(['Admin', 'Department User', 'Accountant'], <Dashboard />)} />
         <Route path="purchase-requests" element={page(['Admin', 'Department User'], <PurchaseRequestPage />)} />
         <Route path="vendors" element={page(['Admin'], <VendorsPage />)} />
         <Route path="quotations" element={page(['Admin'], <QuotationsPage />)} />

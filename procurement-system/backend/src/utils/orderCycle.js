@@ -20,27 +20,37 @@ const isHod = (user) => user?.role === 'Admin';
 const sameDept = (a, b) =>
   String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
+// The department a request belongs to: the snapshot taken when it was raised, so a
+// faculty member moving department does not move their old orders, bills or stock.
+// Rows from before the snapshot fall back to the requester's department.
+const requestDept = (pr) => pr?.department || pr?.user?.department || null;
+
+// Prisma `where` fragment on PurchaseRequest for one department (snapshot first).
+function deptWhere(department) {
+  const eq = { equals: department, mode: 'insensitive' };
+  return { OR: [{ department: eq }, { department: null, user: { department: eq } }] };
+}
+
 // Prisma `where` fragment for PurchaseRequest visible to this user.
 function requestScope(user) {
   if (user.role === 'Department User') return { requested_by: user.user_id };
-  if (isHod(user) && user.department) {
-    return { user: { department: { equals: user.department, mode: 'insensitive' } } };
-  }
+  if (isHod(user) && user.department) return deptWhere(user.department);
   if (isHod(user) || user.role === 'Accountant') return {};
   // Any other role (vendor, watchman, unknown) matches no request.
   return { request_id: -1 };
 }
 
-// pr must include { user: { department } }
+// pr must include { department, user: { department } }
 function canManageRequest(user, pr) {
   if (!isHod(user)) return false;
-  return !user.department || sameDept(user.department, pr.user?.department);
+  return !user.department || sameDept(user.department, requestDept(pr));
 }
 
 function canViewRequest(user, pr) {
   if (user.role === 'Department User') return pr.requested_by === user.user_id;
   if (isHod(user)) return canManageRequest(user, pr);
-  return ['Accountant', 'Watchman'].includes(user.role);
+  // The watchman works only from the gate routes; full requests carry quote prices.
+  return user.role === 'Accountant';
 }
 
 // ── Prices and quantities ────────────────────────────────────
@@ -176,6 +186,8 @@ module.exports = {
   WO_LEDGER_INCLUDE,
   isHod,
   sameDept,
+  requestDept,
+  deptWhere,
   requestScope,
   canManageRequest,
   canViewRequest,

@@ -25,7 +25,8 @@ export default function PurchaseRequestPage() {
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState(location.state?.status || 'all');
+  // ?status= comes from task links (My tasks); router state from the dashboard and assistant.
+  const [statusFilter, setStatusFilter] = useState(location.state?.status || params.get('status') || 'all');
   const [createOpen, setCreateOpen] = useState(!!location.state?.create);
   const [prefill, setPrefill] = useState(location.state?.prefill || null);
   const [editing, setEditing] = useState(null); // request being edited / resubmitted

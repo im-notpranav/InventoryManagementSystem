@@ -75,10 +75,10 @@ export default function Billing() {
 
   const columns = [
     { key: 'shipment_number', header: 'Delivery', render: (b) => (
-      <div><p className="font-mono text-[12.5px] font-semibold text-brand-700">{b.shipment_number}</p><p className="text-[11px] text-slate-400">Invoice {b.invoice_number}</p></div>
+      <div><p className="font-mono text-[12.5px] font-semibold text-brand-700">{b.shipment_number}</p><p className="text-[11px] text-slate-400">Invoice {b.invoice_number}</p>{b.self_approved && <span title="The requester approved their own request. Check the trail." className="mt-0.5 inline-block rounded-full border border-amber-200 bg-amber-50 px-1.5 text-[10px] font-semibold text-amber-800">Self-approved</span>}</div>
     ) },
     { key: 'vendor', header: 'Vendor', sortValue: (b) => b.wo?.vendor?.vendor_name, render: (b) => <span className="text-slate-700">{b.wo?.vendor?.vendor_name}</span> },
-    { key: 'dept', header: 'Department', hideBelow: 'lg', render: (b) => <DeptBadge department={b.wo?.request?.user?.department} /> },
+    { key: 'dept', header: 'Department', hideBelow: 'lg', render: (b) => <DeptBadge department={b.wo?.request?.department || b.wo?.request?.user?.department} /> },
     { key: 'invoice_amount', header: 'Invoiced', align: 'right', hideBelow: 'md', sortValue: (b) => Number(b.invoice_amount), render: (b) => <span className="tabular text-slate-500">{fmtINR(b.invoice_amount)}</span> },
     { key: 'billable_amount', header: 'Payable', align: 'right', sortValue: (b) => Number(b.billable_amount), render: (b) => <span className="tabular font-semibold text-slate-900">{fmtINR(b.billable_amount)}</span> },
     tab === 'bill_approved'

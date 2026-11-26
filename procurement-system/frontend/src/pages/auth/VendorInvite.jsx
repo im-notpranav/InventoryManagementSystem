@@ -38,7 +38,7 @@ export default function VendorInvite() {
     setSaving(true);
     try {
       const d = dataOf(await api.post(`/auth/vendor-invite/${token}`, form), null);
-      login(d.user, d.token);
+      login(d.user, d.session);
     } catch (err) {
       setError(errMsg(err, 'Could not set up your account'));
       setSaving(false);

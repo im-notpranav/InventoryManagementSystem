@@ -1,9 +1,7 @@
-import api from './axios.js';
+import api, { background } from './axios.js';
 
 export const authApi = {
   login: (data) => api.post('/auth/login', data),
-  register: (data) => api.post('/auth/register', data),
-  refresh: () => api.post('/auth/refresh'),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
 };
@@ -62,7 +60,8 @@ export const subscriptionsApi = {
 };
 
 export const notificationsApi = {
-  getAll: () => api.get('/notifications'),
+  // Polled every 30 s by the top bar: a background call, so it does not keep the session alive.
+  getAll: () => api.get('/notifications', background),
   markRead: (id) => api.put(`/notifications/${id}/read`),
   markAllRead: () => api.put('/notifications/read-all'),
 };

@@ -7,7 +7,9 @@
     "start": "node server.js",
     "seed": "node prisma/seed.js",
     "clean": "node scripts/clean-slate.js",
-    "fresh": "node scripts/clean-slate.js && node prisma/seed.js"
+    "fresh": "node scripts/clean-slate.js && node prisma/seed.js",
+    "backup": "node scripts/backup.js",
+    "test": "node scripts/test.js"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

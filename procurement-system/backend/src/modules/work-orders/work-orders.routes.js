@@ -7,9 +7,11 @@ const prisma = require('../../config/db');
 const { requireAuth, requireRole } = require('../../middleware/auth.middleware');
 const { ok, fail } = require('../../utils/response');
 const {
-  quantityLedger, unitPriceMap, canViewRequest, canManageRequest, syncOrderStatus, notify, hodsFor, FRONTEND_URL, WO_LEDGER_INCLUDE,
+  quantityLedger, unitPriceMap, canViewRequest, canManageRequest, syncOrderStatus, notify, hodsFor, FRONTEND_URL, WO_LEDGER_INCLUDE, deptWhere, requestDept,
 } = require('../../utils/orderCycle');
 const { isOverdue } = require('../../utils/lateOrders');
+
+const { dateIn, text } = require('../../utils/validate');
 
 const router = express.Router();
 
@@ -19,7 +21,7 @@ const INCLUDE = {
   submission: { select: { submission_id: true, quotation_file_url: true, total_price: true, expected_delivery: true, items: true } },
   request: {
     select: {
-      request_id: true, pr_number: true, requested_by: true, required_date: true, status: true,
+      request_id: true, pr_number: true, requested_by: true, required_date: true, status: true, department: true,
       user: { select: { user_id: true, name: true, department: true } },
       items: { include: { product: { select: { product_id: true, name: true, unit: true } } } },
     },
@@ -36,10 +38,12 @@ const INCLUDE = {
 };
 
 function scope(user) {
+  // The watchman works from the gate routes only (work orders carry prices).
+  if (user.role === 'Watchman') return { wo_id: -1 };
   if (user.role === 'Vendor') return { vendor_id: user.vendor_id || -1 };
   if (user.role === 'Department User') return { request: { requested_by: user.user_id } };
   if (user.role === 'Admin' && user.department) {
-    return { request: { user: { department: { equals: user.department, mode: 'insensitive' } } } };
+    return { request: deptWhere(user.department) };
   }
   return {};
 }
@@ -68,7 +72,7 @@ function decorate(wo, user) {
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const where = scope(req.user);
-    if (req.query.status) where.status = { in: String(req.query.status).split(',') };
+    if (req.query.status) where.status = { in: String(req.query.status).split(',').slice(0, 20) };
     const data = await prisma.workOrder.findMany({ where, include: INCLUDE, orderBy: { created_at: 'desc' } });
     return ok(res, data.map((wo) => decorate(wo, req.user)));
   } catch (err) { next(err); }
@@ -112,16 +116,19 @@ const PAST_GATE = ['received', 'reviewed', 'bill_approved', 'bill_returned', 'pa
 const NOT_YET_AT_GATE = ['invoiced', 'dispatched', 'gate_blocked'];
 
 async function cancelWorkOrder(wo, { by, reason, next }) {
-  if (wo.shipments.some((s) => PAST_GATE.includes(s.status))) {
-    throw Object.assign(new Error('Goods from this work order already passed the gate. Cancel the remaining quantity instead.'), { status: 400 });
-  }
+  const pastGate = () => Object.assign(new Error('Goods from this work order already passed the gate. Cancel the remaining quantity instead.'), { status: 400 });
+  if (wo.shipments.some((s) => PAST_GATE.includes(s.status))) throw pastGate();
   const now = new Date();
   await prisma.$transaction(async (tx) => {
-    await tx.shipment.updateMany({ where: { wo_id: wo.wo_id, status: { in: NOT_YET_AT_GATE } }, data: { status: 'cancelled' } });
-    await tx.workOrder.update({
-      where: { wo_id: wo.wo_id },
+    await tx.$queryRaw`SELECT wo_id FROM "WorkOrder" WHERE wo_id = ${wo.wo_id} FOR UPDATE`;
+    const shipments = await tx.$queryRaw`SELECT status FROM "Shipment" WHERE wo_id = ${wo.wo_id} FOR UPDATE`;
+    if (shipments.some((s) => PAST_GATE.includes(s.status))) throw pastGate();
+    const claimed = await tx.workOrder.updateMany({
+      where: { wo_id: wo.wo_id, status: { notIn: ['completed', 'cancelled'] } },
       data: { status: 'cancelled', cancelled_at: now, cancelled_by: by, cancel_reason: reason },
     });
+    if (!claimed.count) throw Object.assign(new Error('This work order was already closed'), { status: 409 });
+    await tx.shipment.updateMany({ where: { wo_id: wo.wo_id, status: { in: NOT_YET_AT_GATE } }, data: { status: 'cancelled' } });
     await tx.vendorQuoteSubmission.update({
       where: { submission_id: wo.submission_id },
       data: { status: 'cancelled', admin_remarks: `${by === 'vendor' ? 'Declined by vendor' : 'Work order cancelled'}: ${reason}` },
@@ -145,7 +152,7 @@ router.post('/:id/cancel', requireAuth, requireRole('Admin'), async (req, res, n
   try {
     const wo = await loadForHod(req, res);
     if (!wo) return;
-    const reason = String(req.body.reason || '').trim();
+    const reason = text(req.body.reason, 1000);
     if (!reason) return fail(res, 'Give a reason for cancelling', 400);
     const then = req.body.next === 'close' ? 'close' : 'requote';
     const open = await cancelWorkOrder(wo, { by: 'hod', reason, next: then });
@@ -184,11 +191,11 @@ router.post('/:id/decline', requireAuth, requireRole('Vendor'), async (req, res,
     const wo = Number.isInteger(id) && await prisma.workOrder.findUnique({ where: { wo_id: id }, include: { ...WO_LEDGER_INCLUDE, vendor: true } });
     if (!wo || wo.vendor_id !== req.user.vendor_id) return fail(res, 'Work order not found', 404);
     if (['completed', 'cancelled'].includes(wo.status)) return fail(res, `This work order is already ${wo.status}`, 400);
-    const reason = String(req.body.reason || '').trim();
+    const reason = text(req.body.reason, 1000);
     if (!reason) return fail(res, 'Tell the department why you cannot deliver', 400);
     const open = await cancelWorkOrder(wo, { by: 'vendor', reason, next: 'requote' });
 
-    notify(await hodsFor(wo.request.department || wo.request.user?.department), {
+    notify(await hodsFor(requestDept(wo.request)), {
       type: 'wo_declined',
       message: `${wo.vendor.vendor_name} declined ${wo.wo_number}: ${reason}`,
       link: `/quotations?id=${wo.request_id}`,
@@ -220,11 +227,10 @@ router.post('/:id/extend', requireAuth, requireRole('Admin'), async (req, res, n
   try {
     const wo = await loadForHod(req, res);
     if (!wo) return;
-    const deadline = new Date(req.body.deadline);
-    if (Number.isNaN(deadline.getTime())) return fail(res, 'Pick the new deadline', 400);
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    if (deadline < today) return fail(res, 'The new deadline cannot be in the past', 400);
-    const note = String(req.body.note || '').trim() || null;
+    if (!req.body.deadline) return fail(res, 'Pick the new deadline', 400);
+    const deadline = dateIn(req.body.deadline, { futureDays: 2 * 365 });
+    if (!deadline) return fail(res, 'The new deadline must be between today and 2 years ahead', 400);
+    const note = text(req.body.note, 1000) || null;
 
     const updated = await prisma.workOrder.update({
       where: { wo_id: wo.wo_id },
@@ -257,13 +263,15 @@ router.post('/:id/cancel-remaining', requireAuth, requireRole('Admin'), async (r
   try {
     const wo = await loadForHod(req, res);
     if (!wo) return;
-    const reason = String(req.body.reason || '').trim();
+    const reason = text(req.body.reason, 1000);
     if (!reason) return fail(res, 'Give a reason for cancelling', 400);
-    const ledger = quantityLedger(wo);
-    const open = ledger.filter((l) => l.remaining > 0);
-    if (!open.length) return fail(res, 'Nothing is left to cancel; the rest is already sent', 400);
+    let open = [];
 
     const result = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT wo_id FROM "WorkOrder" WHERE wo_id = ${wo.wo_id} FOR UPDATE`;
+      const fresh = await tx.workOrder.findUnique({ where: { wo_id: wo.wo_id }, include: WO_LEDGER_INCLUDE });
+      open = quantityLedger(fresh).filter((l) => l.remaining > 0);
+      if (!open.length) throw Object.assign(new Error('Nothing is left to cancel; the rest is already sent'), { status: 400 });
       for (const l of open) {
         await tx.purchaseRequestItem.update({
           where: { item_id: l.request_item_id },

@@ -4,7 +4,7 @@
 // WorkOrder.last_reminder / overdue_notified_at make every message go out only once;
 // extending the deadline clears both so the cycle starts again.
 const prisma = require('../config/db');
-const { FRONTEND_URL, WO_LEDGER_INCLUDE, quantityLedger, hodsFor, notify } = require('./orderCycle');
+const { FRONTEND_URL, WO_LEDGER_INCLUDE, quantityLedger, hodsFor, notify, requestDept } = require('./orderCycle');
 
 const OPEN = ['issued', 'in_delivery'];
 const DAY = 864e5;
@@ -71,7 +71,7 @@ async function runLateOrders(now = new Date()) {
       });
       if (claimed.count) {
         overdue += 1;
-        notify(await hodsFor(wo.request.user?.department), {
+        notify(await hodsFor(requestDept(wo.request)), {
           type: 'wo_overdue',
           message: `${wo.wo_number} (${wo.vendor.vendor_name}) is ${-days} day(s) late`,
           link: '/work-orders',

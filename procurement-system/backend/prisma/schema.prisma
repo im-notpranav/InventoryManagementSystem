@@ -36,6 +36,15 @@ model User {
   is_active  Boolean  @default(true)
   created_at DateTime @default(now())
 
+  // Sessions: bumped on password change / reset / deactivation, so every older session token stops working.
+  token_version    Int       @default(0)
+  // Login lockout: 5 wrong passwords lock the account for 15 minutes.
+  failed_logins    Int       @default(0)
+  locked_until     DateTime?
+  // Forgot password: SHA-256 of the one-time reset token (never the token itself).
+  reset_token_hash String?   @unique
+  reset_expires_at DateTime?
+
   role                Role                    @relation(fields: [role_id], references: [role_id])
   vendor              Vendor?
   purchase_requests   PurchaseRequest[]
@@ -50,6 +59,8 @@ model User {
   payments_recorded   Payment[]               @relation("PaymentRecorder")
   audit_logs          AuditLog[]
   notifications       Notification[]
+  gate_outs           Shipment[]              @relation("GateOut")
+  stock_movements     StockMovement[]
 }
 
 model Vendor {
@@ -100,15 +111,16 @@ model Product {
 
 // One stock row per product per department (see src/utils/departments.js).
 model Inventory {
-  inventory_id       Int      @id @default(autoincrement())
+  inventory_id       Int             @id @default(autoincrement())
   product_id         Int
   department         String
-  quantity_available Int      @default(0)
+  quantity_available Int             @default(0)
   reorder_point      Int
   min_stock          Int
   max_stock          Int
-  last_updated       DateTime @updatedAt
-  product            Product  @relation(fields: [product_id], references: [product_id])
+  last_updated       DateTime        @updatedAt
+  product            Product         @relation(fields: [product_id], references: [product_id])
+  movements          StockMovement[]
 
   @@unique([product_id, department])
   @@index([department])
@@ -268,8 +280,10 @@ model Shipment {
   dispatched_at    DateTime?
   gate_code        String? // 6-digit code, also encoded in the gate pass QR
 
-  // 3. gate (watchman)
+  // 3. gate (watchman). received_at = gate-in time (Match); gate_out_at = the vehicle left.
   received_at DateTime?
+  gate_out_at DateTime?
+  gate_out_by Int?
 
   // 4. review (faculty or HOD)
   reviewed_by     Int?
@@ -291,14 +305,15 @@ model Shipment {
   created_at DateTime @default(now())
   updated_at DateTime @updatedAt
 
-  wo          WorkOrder      @relation(fields: [wo_id], references: [wo_id])
-  items       ShipmentItem[]
-  payments    Payment[]
-  gate_checks GateCheck[]
-  warranties  Warranty[]
-  reviewer    User?          @relation("ShipmentReviewer", fields: [reviewed_by], references: [user_id])
-  approver    User?          @relation("BillApprover", fields: [bill_approved_by], references: [user_id])
-  payer       User?          @relation("BillPayer", fields: [paid_by], references: [user_id])
+  wo            WorkOrder      @relation(fields: [wo_id], references: [wo_id])
+  items         ShipmentItem[]
+  payments      Payment[]
+  gate_checks   GateCheck[]
+  warranties    Warranty[]
+  reviewer      User?          @relation("ShipmentReviewer", fields: [reviewed_by], references: [user_id])
+  approver      User?          @relation("BillApprover", fields: [bill_approved_by], references: [user_id])
+  payer         User?          @relation("BillPayer", fields: [paid_by], references: [user_id])
+  gate_out_user User?          @relation("GateOut", fields: [gate_out_by], references: [user_id])
 
   @@index([gate_code])
 }
@@ -376,6 +391,8 @@ model GateCheck {
   shipment_id Int
   checked_by  Int
   result      String // match | mismatch
+  // How the watchman proved the truck is the dispatched one: code (typed 6-digit) | qr (scanned).
+  proof       String?
   reason      String?
   photo_url   String?
   checked_at  DateTime @default(now())
@@ -416,24 +433,24 @@ model Warranty {
 // Standalone: not linked to an inventory product.
 // billing_cycle: monthly | quarterly | yearly | one_time
 model Subscription {
-  subscription_id Int       @id @default(autoincrement())
+  subscription_id Int                   @id @default(autoincrement())
   service_name    String
   provider        String?
   plan            String?
   department      String
   seats           Int?
   cost            Decimal?
-  billing_cycle   String    @default("yearly")
+  billing_cycle   String                @default("yearly")
   start_date      DateTime?
   expiry_date     DateTime
-  auto_renew      Boolean   @default(false)
+  auto_renew      Boolean               @default(false)
   notes           String?
   document_url    String?
   last_reminder   Int?
   renewed_at      DateTime?
   created_by      Int?
-  created_at      DateTime  @default(now())
-  updated_at      DateTime  @updatedAt
+  created_at      DateTime              @default(now())
+  updated_at      DateTime              @updatedAt
   renewals        SubscriptionRenewal[]
 
   @@index([department])
@@ -488,4 +505,33 @@ model Budget {
   reserved_amount Decimal  @default(0)
   created_at      DateTime @default(now())
   updated_at      DateTime @updatedAt
+}
+
+// Every change to a stock row: goods received at review, stock issued, manual correction.
+// A session ended by logout. Its id stays here until the session would have hit the
+// 12 h limit anyway, so a copied cookie cannot be used after the user signed out.
+model RevokedSession {
+  sid        String   @id @db.VarChar(64)
+  user_id    Int
+  expires_at DateTime
+  created_at DateTime @default(now())
+
+  @@index([expires_at])
+}
+
+model StockMovement {
+  movement_id  Int       @id @default(autoincrement())
+  inventory_id Int
+  kind         String // receipt | issue | adjust
+  change       Int // + in, - out
+  qty_after    Int
+  reason       String?
+  issued_to    String? // person / lab the stock was issued to
+  ref          String? // e.g. shipment number for a receipt
+  created_by   Int?
+  created_at   DateTime  @default(now())
+  inventory    Inventory @relation(fields: [inventory_id], references: [inventory_id], onDelete: Cascade)
+  user         User?     @relation(fields: [created_by], references: [user_id])
+
+  @@index([inventory_id, created_at])
 }

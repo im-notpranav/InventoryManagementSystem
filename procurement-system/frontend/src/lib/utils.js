@@ -2,7 +2,7 @@
 
 export const cn = (...classes) => classes.flat().filter(Boolean).join(' ');
 
-// Empty = same origin as the app (Vite forwards /api and /uploads to the API).
+// Empty = same origin as the app (Vite forwards /api to the API; uploads are served only via /api/files).
 export const API_ORIGIN =
   (import.meta.env.VITE_API_URL && String(import.meta.env.VITE_API_URL).replace(/\/api\/?$/i, '')) ||
   '';

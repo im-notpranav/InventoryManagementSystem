@@ -159,7 +159,8 @@ export function Segmented({ value, onChange, options, className = '', size = 'md
 }
 
 /** Drag-and-drop file picker. */
-export function FileDrop({ file, onChange, accept = '.pdf', label = 'Choose a file or drag it here', hint, error, compact }) {
+// capture: 'environment' opens the phone's back camera directly (gate photos).
+export function FileDrop({ file, onChange, accept = '.pdf', label = 'Choose a file or drag it here', hint, error, compact, capture }) {
   const id = useId();
   const [drag, setDrag] = useState(false);
   const pick = (f) => {
@@ -186,7 +187,7 @@ export function FileDrop({ file, onChange, accept = '.pdf', label = 'Choose a fi
         error && 'border-red-300 bg-red-50/40',
       )}
     >
-      <input id={id} type="file" accept={accept} className="sr-only" onChange={(e) => pick(e.target.files?.[0])} />
+      <input id={id} type="file" accept={accept} capture={capture} className="sr-only" onChange={(e) => pick(e.target.files?.[0])} />
       <div className={cn('w-10 h-10 rounded-xl grid place-items-center shrink-0', file ? 'bg-emerald-100 text-emerald-700' : 'bg-surface text-brand-600 shadow-card')}>
         {file ? <CheckCircle2 className="w-5 h-5" /> : <UploadCloud className="w-5 h-5" />}
       </div>

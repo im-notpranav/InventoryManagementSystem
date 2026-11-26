@@ -16,8 +16,10 @@ const { normalizeDepartment, DEFAULT_DEPARTMENT } = require('../../utils/departm
 const { addMonths } = require('../../utils/tracker');
 const {
   FRONTEND_URL, WO_LEDGER_INCLUDE, quantityLedger, unitPriceMap, syncOrderStatus,
-  generateGateCode, canManageRequest, hodsFor, usersWithRole, notify,
+  generateGateCode, canManageRequest, hodsFor, usersWithRole, notify, requestDept, deptWhere,
 } = require('../../utils/orderCycle');
+
+const { MAX_QTY, MAX_PACKAGES, intIn, dateIn, text } = require('../../utils/validate');
 
 const router = express.Router();
 
@@ -28,7 +30,7 @@ const SHIP_INCLUDE = {
       vendor: { select: { vendor_id: true, vendor_name: true, email: true, user_id: true } },
       request: {
         select: {
-          request_id: true, pr_number: true, requested_by: true,
+          request_id: true, pr_number: true, requested_by: true, department: true,
           user: { select: { user_id: true, name: true, email: true, department: true } },
         },
       },
@@ -52,10 +54,11 @@ const parseJson = (raw, fallback) => {
 const money = (n) => Math.round(Number(n) * 100) / 100;
 
 function scope(user) {
+  if (user.role === 'Watchman') return { shipment_id: -1 };
   if (user.role === 'Vendor') return { wo: { vendor_id: user.vendor_id || -1 } };
   if (user.role === 'Department User') return { wo: { request: { requested_by: user.user_id } } };
   if (user.role === 'Admin' && user.department) {
-    return { wo: { request: { user: { department: { equals: user.department, mode: 'insensitive' } } } } };
+    return { wo: { request: deptWhere(user.department) } };
   }
   return {};
 }
@@ -77,7 +80,7 @@ function canReview(user, sh) {
 router.get('/', requireAuth, async (req, res, next) => {
   try {
     const where = scope(req.user);
-    if (req.query.status) where.status = { in: String(req.query.status).split(',') };
+    if (req.query.status) where.status = { in: String(req.query.status).split(',').slice(0, 20) };
     const data = await prisma.shipment.findMany({ where, include: SHIP_INCLUDE, orderBy: { created_at: 'desc' } });
     return ok(res, data.map((s) => hideCode(s, req.user)));
   } catch (err) { next(err); }
@@ -101,10 +104,13 @@ router.post('/', requireAuth, requireRole('Vendor'), upload.single('invoice_file
     const woId = parseId(req.body.wo_id);
     if (!woId) return fail(res, 'wo_id is required', 400);
     if (!req.file) return fail(res, 'Attach the invoice PDF', 400);
-    const invoiceNumber = String(req.body.invoice_number || '').trim();
+    const invoiceNumber = text(req.body.invoice_number, 50);
     if (!invoiceNumber) return fail(res, 'Invoice number is required', 400);
 
     const result = await prisma.$transaction(async (tx) => {
+      // Lock the work order row: a second invoice sent at the same moment waits here and
+      // then sees the quantity this one took, so the vendor cannot ship more than ordered.
+      await tx.$queryRaw`SELECT wo_id FROM "WorkOrder" WHERE wo_id = ${woId} FOR UPDATE`;
       const wo = await tx.workOrder.findUnique({ where: { wo_id: woId }, include: WO_LEDGER_INCLUDE });
       if (!wo || wo.vendor_id !== req.user.vendor_id) throw Object.assign(new Error('Work order not found'), { status: 404 });
       if (wo.status === 'completed') throw Object.assign(new Error('This work order is already fully delivered'), { status: 400 });
@@ -120,8 +126,8 @@ router.post('/', requireAuth, requireRole('Vendor'), upload.single('invoice_file
       const prices = unitPriceMap(wo);
       const lines = [];
       for (const row of parseJson(req.body.items, [])) {
-        const itemId = parseId(row.request_item_id);
-        const qty = parseInt(row.qty, 10);
+        const itemId = parseId(row?.request_item_id);
+        const qty = intIn(row?.qty, 0, MAX_QTY);
         if (!itemId || !qty) continue;
         const l = ledger.get(itemId);
         if (!l) throw Object.assign(new Error('Item does not belong to this work order'), { status: 400 });
@@ -178,17 +184,20 @@ router.put('/:id/dispatch', requireAuth, requireRole('Vendor'), async (req, res,
     if (!sh || sh.wo.vendor_id !== req.user.vendor_id) return fail(res, 'Shipment not found', 404);
     if (!['invoiced', 'dispatched'].includes(sh.status)) return fail(res, `Dispatch details are locked (status: ${sh.status})`, 400);
 
-    const vehicle = String(req.body.vehicle_number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (vehicle.length < 4) return fail(res, 'Enter the vehicle number', 400);
-    const arrival = new Date(req.body.expected_arrival);
-    if (Number.isNaN(arrival.getTime())) return fail(res, 'Expected arrival date is required', 400);
-    const packages = parseInt(req.body.num_packages, 10);
-    if (!Number.isInteger(packages) || packages < 1) return fail(res, 'Number of packages must be at least 1', 400);
+    const vehicle = text(req.body.vehicle_number, 30).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (vehicle.length < 4 || vehicle.length > 12) return fail(res, 'Enter the vehicle number (4 to 12 letters and digits)', 400);
+    if (!req.body.expected_arrival) return fail(res, 'Expected arrival date is required', 400);
+    const arrival = dateIn(req.body.expected_arrival, { pastDays: 1, futureDays: 180 });
+    if (!arrival) return fail(res, 'Expected arrival must be between yesterday and 6 months ahead', 400);
+    const packages = intIn(req.body.num_packages, 1, MAX_PACKAGES);
+    if (packages == null) return fail(res, `Number of packages must be a whole number from 1 to ${MAX_PACKAGES}`, 400);
 
     const first = sh.status === 'invoiced';
     await prisma.$transaction(async (tx) => {
-      await tx.shipment.update({
-        where: { shipment_id: id },
+      // Guarded: if the watchman matched the truck a moment ago (status received), or the
+      // work order was cancelled, this edit must not put the delivery back to dispatched.
+      const changed = await tx.shipment.updateMany({
+        where: { shipment_id: id, status: { in: ['invoiced', 'dispatched'] } },
         data: {
           vehicle_number: vehicle,
           expected_arrival: arrival,
@@ -198,18 +207,22 @@ router.put('/:id/dispatch', requireAuth, requireRole('Vendor'), async (req, res,
           gate_code: sh.gate_code || await generateGateCode(tx),
         },
       });
+      if (!changed.count) throw Object.assign(new Error('This delivery has moved on (gate check done or cancelled). Reload it.'), { status: 409 });
     });
 
     if (first) {
       const pr = sh.wo.request;
-      notify([...(await hodsFor(pr.user?.department)), pr.user], {
+      notify([...(await hodsFor(requestDept(pr))), pr.user], {
         type: 'shipment_dispatched',
         message: `${sh.shipment_number} dispatched by ${sh.wo.vendor.vendor_name}, arriving ${arrival.toDateString()}`,
       });
     }
 
     return ok(res, await loadShipment(id), first ? 'Dispatched. Share the gate pass with the driver.' : 'Dispatch details updated');
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 // ── GET /:id/gate-pass — code + QR for the driver ────────────
@@ -247,7 +260,8 @@ router.post('/:id/allow-retry', requireAuth, requireRole('Admin'), async (req, r
     if (!canManageRequest(req.user, sh.wo.request)) return fail(res, 'This delivery belongs to another department', 403);
     if (sh.status !== 'gate_blocked') return fail(res, 'Only blocked deliveries can be retried', 400);
 
-    await prisma.shipment.update({ where: { shipment_id: id }, data: { status: 'dispatched' } });
+    const moved = await prisma.shipment.updateMany({ where: { shipment_id: id, status: 'gate_blocked' }, data: { status: 'dispatched' } });
+    if (!moved.count) return fail(res, 'This delivery was already allowed to retry', 409);
     const v = sh.wo.vendor;
     notify([{ user_id: v.user_id || undefined, email: v.email }], {
       type: 'gate_retry',
@@ -266,8 +280,12 @@ router.post('/:id/allow-retry', requireAuth, requireRole('Admin'), async (req, r
 // ── Bill sent back by the accountant (status bill_returned) ──
 // The vendor uploads a corrected invoice, or the HOD resends it as is with a note.
 // Either way it goes back to the accountant as 'reviewed'.
-async function billBackToAccounts(sh, note) {
-  await prisma.shipment.update({ where: { shipment_id: sh.shipment_id }, data: { status: 'reviewed' } });
+async function billBackToAccounts(sh, note, extra = {}) {
+  const moved = await prisma.shipment.updateMany({
+    where: { shipment_id: sh.shipment_id, status: 'bill_returned' },
+    data: { status: 'reviewed', ...extra },
+  });
+  if (!moved.count) throw Object.assign(new Error('This bill was already sent back to the accounts office'), { status: 409 });
   notify(await usersWithRole('Accountant'), {
     type: 'bill_ready',
     message: `${sh.shipment_number} (${sh.wo.vendor.vendor_name}) is back for approval${note ? `: ${note}` : ''}`,
@@ -288,7 +306,7 @@ router.put('/:id/invoice', requireAuth, requireRole('Vendor'), upload.single('in
     const sh = id && await loadShipment(id);
     if (!sh || sh.wo.vendor_id !== req.user.vendor_id) return fail(res, 'Shipment not found', 404);
     if (sh.status !== 'bill_returned') return fail(res, 'Only an invoice the accounts office sent back can be replaced', 400);
-    const number = String(req.body.invoice_number || '').trim();
+    const number = text(req.body.invoice_number, 50);
     if (!req.file && (!number || number === sh.invoice_number)) return fail(res, 'Upload the corrected invoice PDF or enter the corrected invoice number', 400);
     if (number && number.toLowerCase() !== sh.invoice_number.toLowerCase()) {
       const dup = await prisma.shipment.findFirst({
@@ -297,15 +315,15 @@ router.put('/:id/invoice', requireAuth, requireRole('Vendor'), upload.single('in
       });
       if (dup) return fail(res, `Invoice ${number} was already used on ${dup.shipment_number}`, 400);
     }
-    await prisma.shipment.update({
-      where: { shipment_id: id },
-      data: { ...(number ? { invoice_number: number } : {}), ...(req.file ? { invoice_url: `/uploads/${req.file.filename}` } : {}), invoiced_at: new Date() },
+    const note = [req.file ? 'New invoice PDF' : null, number && number !== sh.invoice_number ? `invoice number ${sh.invoice_number} → ${number}` : null, text(req.body.note, 1000) || null].filter(Boolean).join(' · ');
+    await billBackToAccounts({ ...sh, invoice_number: number || sh.invoice_number }, note, {
+      ...(number ? { invoice_number: number } : {}), ...(req.file ? { invoice_url: `/uploads/${req.file.filename}` } : {}), invoiced_at: new Date(),
     });
-    const fresh = await loadShipment(id);
-    const note = [req.file ? 'New invoice PDF' : null, number && number !== sh.invoice_number ? `invoice number ${sh.invoice_number} → ${number}` : null, String(req.body.note || '').trim() || null].filter(Boolean).join(' · ');
-    await billBackToAccounts({ ...fresh, bill_return_reason: sh.bill_return_reason }, note);
     return ok(res, await loadShipment(id), 'Corrected invoice sent to the accounts office');
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 // body: { note }
@@ -316,11 +334,14 @@ router.post('/:id/resend-bill', requireAuth, requireRole('Admin'), async (req, r
     if (!sh) return fail(res, 'Shipment not found', 404);
     if (!canManageRequest(req.user, sh.wo.request)) return fail(res, 'This delivery belongs to another department', 403);
     if (sh.status !== 'bill_returned') return fail(res, 'Only a bill the accountant sent back can be resent', 400);
-    const note = String(req.body.note || '').trim();
+    const note = text(req.body.note, 1000);
     if (!note) return fail(res, 'Add a note for the accountant explaining why it is fine', 400);
     await billBackToAccounts(sh, `HOD ${req.user.name}: ${note}`);
     return ok(res, await loadShipment(id), 'Bill sent back to the accountant');
-  } catch (err) { next(err); }
+  } catch (err) {
+    if (err.status) return fail(res, err.message, err.status);
+    next(err);
+  }
 });
 
 // Optional warranty per accepted line, entered at review:
@@ -354,7 +375,9 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
     if (!canReview(req.user, sh)) return fail(res, 'You cannot review this delivery', 403);
     if (sh.status !== 'received') return fail(res, `Delivery is ${sh.status}; it must pass the gate first`, 400);
 
-    const input = new Map(parseJson(req.body.items, []).map((r) => [parseId(r.shipment_item_id), parseInt(r.qty_accepted, 10)]));
+    const rawItems = parseJson(req.body.items, []);
+    const input = new Map((Array.isArray(rawItems) ? rawItems : []).filter((r) => r && typeof r === 'object')
+      .map((r) => [parseId(r.shipment_item_id), intIn(r.qty_accepted, 0, MAX_QTY)]));
     const lines = [];
     for (const si of sh.items) {
       const accepted = input.get(si.shipment_item_id);
@@ -363,7 +386,7 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
       }
       lines.push({ si, accepted, rejected: si.qty_shipped - accepted });
     }
-    const remarks = String(req.body.remarks || '').trim() || null;
+    const remarks = text(req.body.remarks, 2000) || null;
     const anyRejected = lines.some((l) => l.rejected > 0);
     if (anyRejected && !remarks) return fail(res, 'Explain what was wrong with the rejected items', 400);
     const warranty = readWarranties(req.body.warranties, lines);
@@ -374,7 +397,7 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
     const status = totalAccepted > 0 ? 'reviewed' : 'rejected';
 
     // Accepted goods become stock of the requesting department.
-    const stockDept = normalizeDepartment(sh.wo.request.user?.department) || DEFAULT_DEPARTMENT;
+    const stockDept = normalizeDepartment(requestDept(sh.wo.request)) || DEFAULT_DEPARTMENT;
     await prisma.$transaction(async (tx) => {
       // Claim the delivery first. The guarded update locks the row, so a second submit
       // (double click, second tab) waits, then finds it no longer 'received' and stops:
@@ -392,10 +415,16 @@ router.post('/:id/review', requireAuth, requireRole('Admin', 'Department User'),
         await tx.shipmentItem.update({ where: { shipment_item_id: si.shipment_item_id }, data: { qty_accepted: accepted } });
         if (accepted > 0) {
           const productId = si.request_item.product_id;
-          await tx.inventory.upsert({
+          const stock = await tx.inventory.upsert({
             where: { product_id_department: { product_id: productId, department: stockDept } },
             update: { quantity_available: { increment: accepted } },
             create: { product_id: productId, department: stockDept, quantity_available: accepted, reorder_point: 0, min_stock: 0, max_stock: 0 },
+          });
+          await tx.stockMovement.create({
+            data: {
+              inventory_id: stock.inventory_id, kind: 'receipt', change: accepted, qty_after: stock.quantity_available,
+              reason: 'Goods accepted at review', ref: sh.shipment_number, created_by: req.user.user_id,
+            },
           });
         }
       }

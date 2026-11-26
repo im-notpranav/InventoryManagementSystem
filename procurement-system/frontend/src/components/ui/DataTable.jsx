@@ -10,7 +10,11 @@ import { cn } from '../../lib/utils';
  * expandable?: (row) => ReactNode | null   — clicking a row toggles the panel
  * onRowClick?: (row) => void
  * loading, emptyTitle, emptyDescription, emptyAction
+ * cards?: boolean (default true) — below CARD_BELOW px wide each row becomes a card:
+ *   first column as the title, the rest as label/value pairs, header-less columns
+ *   (actions) along the bottom. Tapping a card opens the same expandable panel.
  */
+const CARD_BELOW = 560;
 export default function DataTable({
   columns,
   rows,
@@ -30,6 +34,7 @@ export default function DataTable({
   footer,
   className = '',
   maxHeight,
+  cards = true,
 }) {
   const [sort, setSort] = useState(initialSort || null); // { key, dir: 'asc'|'desc' }
   const [expanded, setExpanded] = useState(null);
@@ -46,7 +51,8 @@ export default function DataTable({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const hiddenCols = columns.filter((c) => (c.hideBelow === 'md' && wrapWidth < 720) || (c.hideBelow === 'lg' && wrapWidth < 1200));
+  const cardMode = cards && wrapWidth < CARD_BELOW;
+  const hiddenCols = cardMode ? [] : columns.filter((c) => (c.hideBelow === 'md' && wrapWidth < 720) || (c.hideBelow === 'lg' && wrapWidth < 1200));
   const canExpand = !!expandable || hiddenCols.length > 0;
 
   const keyOf = (row, i) => (typeof rowKey === 'function' ? rowKey(row) : row?.[rowKey] ?? i);
@@ -83,9 +89,93 @@ export default function DataTable({
   const colCount = columns.length + (canExpand ? 1 : 0);
   const pad = dense ? '!py-2' : '';
 
+  if (cardMode) {
+    const [head, ...rest] = columns;
+    const fields = rest.filter((c) => c.header);
+    const actions = rest.filter((c) => !c.header);
+    const cell = (c, row, i) => (c.render ? c.render(row, i) : row?.[c.key] ?? '—');
+    return (
+      <div ref={wrapRef} className={cn('surface overflow-hidden', className)}>
+        {loading ? (
+          <ul className="divide-y divide-slate-100">
+            {Array.from({ length: Math.min(skeletonRows, 4) }).map((_, i) => (
+              <li key={`sk-${i}`} className="p-4 space-y-2"><div className="skeleton h-4 w-1/2" /><div className="skeleton h-3 w-3/4" /></li>
+            ))}
+          </ul>
+        ) : sorted.length === 0 ? (
+          <div className="py-12 px-4 flex flex-col items-center text-center gap-2">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 grid place-items-center text-slate-400"><EmptyIcon className="w-6 h-6" /></div>
+            <p className="text-sm font-semibold text-slate-700">{emptyTitle}</p>
+            {emptyDescription && <p className="text-xs text-slate-500 max-w-xs">{emptyDescription}</p>}
+            {emptyAction && <div className="mt-2">{emptyAction}</div>}
+          </div>
+        ) : (
+          <ul className="divide-y divide-slate-100" style={maxHeight ? { maxHeight, overflowY: 'auto' } : undefined}>
+            {sorted.map((row, i) => {
+              const k = keyOf(row, i);
+              const isOpen = expanded === k;
+              const clickable = !!onRowClick || !!expandable;
+              return (
+                <li key={k} className={cn(isOpen && 'bg-brand-50/40', typeof rowClassName === 'function' ? rowClassName(row) : rowClassName)}>
+                  <div
+                    role={clickable ? 'button' : undefined}
+                    tabIndex={clickable ? 0 : undefined}
+                    aria-expanded={expandable ? isOpen : undefined}
+                    className={cn('px-4 py-3.5', clickable && 'cursor-pointer active:bg-slate-50')}
+                    onClick={() => {
+                      if (expandable) setExpanded(isOpen ? null : k);
+                      onRowClick?.(row);
+                    }}
+                    onKeyDown={(e) => {
+                      if (clickable && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.currentTarget.click(); }
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">{head && cell(head, row, i)}</div>
+                      {expandable && <ChevronRight className={cn('w-4 h-4 mt-0.5 shrink-0 text-slate-400 transition-transform duration-200', isOpen && 'rotate-90 text-brand-600')} />}
+                    </div>
+                    {fields.length > 0 && (
+                      <dl className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-2">
+                        {fields.map((c) => (
+                          <div key={c.key} className="min-w-0">
+                            <dt className="text-[10px] uppercase tracking-[0.1em] text-slate-400 font-semibold">{c.header}</dt>
+                            <dd className="text-sm text-slate-800 break-words">{cell(c, row, i)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    {actions.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2 [&_.flex]:justify-start" onClick={(e) => e.stopPropagation()}>
+                        {actions.map((c) => <Fragment key={c.key}>{cell(c, row, i)}</Fragment>)}
+                      </div>
+                    )}
+                  </div>
+                  <AnimatePresence initial={false}>
+                    {isOpen && expandable && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }}
+                        className="overflow-hidden"
+                      >
+                        <div className="bg-slate-50/60 border-t border-slate-100 px-4 py-4">{expandable(row)}</div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {footer && <div className="px-4 py-2.5 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between gap-3 bg-slate-50/40">{footer}</div>}
+      </div>
+    );
+  }
+
   return (
-    <div className={cn('surface overflow-hidden', className)}>
-      <div ref={wrapRef} className="ui-table-wrap overflow-x-auto" style={maxHeight ? { maxHeight, overflowY: 'auto' } : undefined}>
+    <div ref={wrapRef} className={cn('surface overflow-hidden', className)}>
+      <div className="ui-table-wrap overflow-x-auto" style={maxHeight ? { maxHeight, overflowY: 'auto' } : undefined}>
         <table className="ui-table">
           <thead>
             <tr>

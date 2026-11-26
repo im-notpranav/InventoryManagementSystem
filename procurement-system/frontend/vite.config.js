@@ -2,11 +2,13 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // https://vitejs.dev/config/
-// The app calls the API on its own origin (/api, /uploads) and Vite forwards it.
+// The app calls the API on its own origin (/api; files via /api/files) and Vite forwards it.
 // So a phone at the gate needs only this machine's address: no API URL to set,
 // no CORS, and it keeps working if the page is served over https for the camera.
 const API_TARGET = process.env.VITE_PROXY_TARGET || 'http://localhost:5000';
-const proxy = { '^/(api|uploads)/': { target: API_TARGET, changeOrigin: true } };
+// xfwd: pass the browser's IP in X-Forwarded-For, so the API's per-device login limit
+// counts each device instead of treating every user as the dev server's own address.
+const proxy = { '^/api/': { target: API_TARGET, changeOrigin: true, xfwd: true } };
 
 export default defineConfig({
   plugins: [react()],

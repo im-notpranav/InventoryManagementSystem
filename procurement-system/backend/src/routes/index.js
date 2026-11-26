@@ -39,5 +39,6 @@ router.use('/notifications', loadRoute('../modules/notifications/notifications.r
 router.use('/chatbot', loadRoute('../modules/chatbot/chatbot.routes'));
 // Uploaded documents, behind login and a per-file access check.
 router.use('/files', loadRoute('../modules/files/files.routes'));
+router.use('/tasks', loadRoute('../modules/tasks/tasks.routes'));
 
 module.exports = router;

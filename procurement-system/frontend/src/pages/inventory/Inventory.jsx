@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, Pencil, Download, Package, Boxes, AlertTriangle, IndianRupee, TrendingDown, Filter } from 'lucide-react';
+import { Plus, Pencil, Download, Package, Boxes, AlertTriangle, IndianRupee, TrendingDown, Filter, PackageMinus, History } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../api/axios';
 import {
-  PageHeader, StatCard, DataTable, Button, Modal, Field, Input, Select, SearchInput, FilterChips, KV, Progress, Badge, useToast, ErrorState,
+  PageHeader, StatCard, DataTable, Button, Modal, Field, Input, Select, SearchInput, FilterChips, KV, Progress, Badge, useToast, ErrorState, Textarea, EmptyState,
 } from '../../components/ui';
 import { fmtINR, fmtDateTime, dataOf, errMsg, downloadCsv, cn } from '../../lib/utils';
 import { DEPARTMENTS, DEFAULT_DEPARTMENT } from '../../lib/departments';
@@ -38,6 +38,11 @@ export default function Inventory() {
   const [addOpen, setAddOpen] = useState(false);
   const [addForm, setAddForm] = useState(EMPTY_ADD);
   const [saving, setSaving] = useState(false);
+  // D1: issue stock out of the store. D2: every change has a reason and a history.
+  const [issueRow, setIssueRow] = useState(null);
+  const [issueForm, setIssueForm] = useState({ qty: 1, issued_to: '', reason: '' });
+  const [historyRow, setHistoryRow] = useState(null);
+  const [history, setHistory] = useState(null);
 
   useEffect(() => {
     if (location.state) navigate(location.pathname, { replace: true, state: null });
@@ -88,8 +93,13 @@ export default function Inventory() {
     return list.sort((a, b) => rank[rowStatus(a)] - rank[rowStatus(b)] || String(a.product?.name || '').localeCompare(b.product?.name || ''));
   }, [rows, search, statusFilter, deptFilter]);
 
+  const qtyChanged = editRow && editRow.quantity_available !== editRow._orig;
   const saveEdit = async () => {
-    if (!editRow) return;
+    if (!editRow || saving) return;
+    if (qtyChanged && !String(editRow.reason || '').trim()) {
+      toast.error('Say why the quantity changes (for example: stock count, damaged, found)');
+      return;
+    }
     setSaving(true);
     try {
       await api.put(`/inventory/${editRow.inventory_id}`, {
@@ -97,6 +107,7 @@ export default function Inventory() {
         reorder_point: editRow.reorder_point,
         min_stock: editRow.min_stock,
         max_stock: editRow.max_stock,
+        reason: editRow.reason || undefined,
       });
       toast.success(`${editRow.product?.name || 'Stock'} updated`);
       setEditRow(null);
@@ -105,6 +116,40 @@ export default function Inventory() {
       toast.error(errMsg(e, 'Update failed'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openIssue = (r) => {
+    setIssueForm({ qty: 1, issued_to: '', reason: '' });
+    setIssueRow(r);
+  };
+  const submitIssue = async (e) => {
+    e?.preventDefault?.();
+    if (!issueRow || saving) return;
+    if (!issueForm.issued_to.trim()) return toast.error('Say who or which lab receives the stock');
+    if (!(issueForm.qty >= 1 && issueForm.qty <= issueRow.quantity_available)) {
+      return toast.error(`Issue between 1 and ${issueRow.quantity_available}`);
+    }
+    setSaving(true);
+    try {
+      const r = await api.post(`/inventory/${issueRow.inventory_id}/issue`, issueForm);
+      toast.success(r.data?.message || 'Stock issued');
+      setIssueRow(null);
+      load();
+    } catch (err) {
+      toast.error(errMsg(err, 'Could not issue the stock'));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const openHistory = async (r) => {
+    setHistoryRow(r);
+    setHistory(null);
+    try {
+      setHistory(dataOf(await api.get(`/inventory/${r.inventory_id}/movements`), { movements: [] }).movements);
+    } catch (err) {
+      toast.error(errMsg(err, 'Could not load the history'));
+      setHistory([]);
     }
   };
 
@@ -187,7 +232,10 @@ export default function Inventory() {
     ...(isAdmin
       ? [{ key: 'actions', header: '', sortable: false, align: 'right', hideBelow: 'md', render: (r) => (
           <div onClick={(e) => e.stopPropagation()}>
-            <Button size="xs" variant="secondary" icon={Pencil} onClick={() => setEditRow({ ...r })}>Adjust</Button>
+            <div className="flex justify-end gap-1.5">
+              <Button size="xs" variant="secondary" icon={PackageMinus} disabled={r.quantity_available <= 0} onClick={() => openIssue(r)}>Issue</Button>
+              <Button size="xs" variant="secondary" icon={Pencil} onClick={() => setEditRow({ ...r, _orig: r.quantity_available, reason: '' })}>Adjust</Button>
+            </div>
           </div>
         ) }]
       : []),
@@ -257,6 +305,11 @@ export default function Inventory() {
             <KV label="Reorder point" value={r.reorder_point} />
             <KV label="Min stock" value={r.min_stock} />
             <KV label="Max stock" value={r.max_stock} />
+            <div className="col-span-2 md:col-span-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
+              <Button size="sm" variant="secondary" icon={History} onClick={() => openHistory(r)}>Stock history</Button>
+              {isAdmin && <Button size="sm" variant="secondary" icon={PackageMinus} disabled={r.quantity_available <= 0} onClick={() => openIssue(r)}>Issue stock</Button>}
+              {isAdmin && <Button size="sm" variant="secondary" icon={Pencil} onClick={() => setEditRow({ ...r, _orig: r.quantity_available, reason: '' })}>Adjust</Button>}
+            </div>
           </div>
         )}
       />
@@ -307,11 +360,73 @@ export default function Inventory() {
               <Field label="Min stock"><Input type="number" min="0" value={editRow.min_stock} onChange={(e) => setEditRow({ ...editRow, min_stock: +e.target.value })} /></Field>
               <Field label="Max stock"><Input type="number" min="0" value={editRow.max_stock} onChange={(e) => setEditRow({ ...editRow, max_stock: +e.target.value })} /></Field>
             </div>
+            {qtyChanged && (
+              <Field label={`Reason for changing ${editRow._orig} → ${editRow.quantity_available}`} required hint="Kept in the stock history">
+                <Input value={editRow.reason || ''} onChange={(e) => setEditRow({ ...editRow, reason: e.target.value })} placeholder="e.g. Physical count on 26 Nov, 2 damaged" />
+              </Field>
+            )}
             <div className={cn('rounded-xl border px-3.5 py-2.5 text-sm flex items-center gap-2', rowStatus(editRow) === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800')}>
               <AlertTriangle className="w-4 h-4" />
               After saving this row will be <strong className="ml-1">{STATUS_LABEL[rowStatus(editRow)].toLowerCase()}</strong>.
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Issue (D1) */}
+      <Modal open={!!issueRow} onClose={() => setIssueRow(null)} icon={PackageMinus} title="Issue stock" description={issueRow ? `${issueRow.product?.name} · ${issueRow.quantity_available} ${issueRow.product?.unit || ''} in stock` : ''} footer={
+        <>
+          <Button variant="secondary" onClick={() => setIssueRow(null)} disabled={saving}>Cancel</Button>
+          <Button loading={saving} onClick={submitIssue}>Issue</Button>
+        </>
+      }>
+        {issueRow && (
+          <form onSubmit={submitIssue} className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <Field label="Quantity" required>
+                <Input type="number" min="1" max={issueRow.quantity_available} step="1" autoFocus value={issueForm.qty}
+                  onChange={(e) => setIssueForm({ ...issueForm, qty: Math.floor(+e.target.value) })} />
+              </Field>
+              <Field label="Issued to" required>
+                <Input value={issueForm.issued_to} onChange={(e) => setIssueForm({ ...issueForm, issued_to: e.target.value })} placeholder="Person or lab" />
+              </Field>
+            </div>
+            <Field label="Purpose" hint="Optional">
+              <Textarea rows={2} value={issueForm.reason} onChange={(e) => setIssueForm({ ...issueForm, reason: e.target.value })} placeholder="e.g. Lab practicals, replacement" />
+            </Field>
+            {issueRow.quantity_available - issueForm.qty <= issueRow.reorder_point && (
+              <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+                After this, {Math.max(0, issueRow.quantity_available - issueForm.qty)} will be left, at or below the reorder point ({issueRow.reorder_point}).
+              </p>
+            )}
+          </form>
+        )}
+      </Modal>
+
+      {/* History (D2) */}
+      <Modal open={!!historyRow} onClose={() => setHistoryRow(null)} icon={History} size="lg" title="Stock history" description={historyRow?.product?.name || ''}>
+        {!history ? (
+          <div className="space-y-2"><div className="skeleton h-10" /><div className="skeleton h-10" /><div className="skeleton h-10" /></div>
+        ) : history.length === 0 ? (
+          <EmptyState compact title="No changes recorded yet" description="Receipts, issues and corrections appear here from now on." />
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {history.map((m) => (
+              <li key={m.movement_id} className="flex items-start justify-between gap-3 py-2.5 text-sm">
+                <div className="min-w-0">
+                  <p className="font-medium text-slate-800">
+                    {m.kind === 'receipt' ? 'Received' : m.kind === 'issue' ? `Issued to ${m.issued_to || '—'}` : 'Corrected'}
+                    {m.ref ? <span className="ml-1 font-mono text-xs text-slate-500">{m.ref}</span> : null}
+                  </p>
+                  <p className="text-xs text-slate-500">{fmtDateTime(m.created_at)}{m.user?.name ? ` · ${m.user.name}` : ''}{m.reason ? ` · ${m.reason}` : ''}</p>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className={cn('tabular font-semibold', m.change > 0 ? 'text-emerald-700' : 'text-red-700')}>{m.change > 0 ? '+' : ''}{m.change}</p>
+                  <p className="text-xs text-slate-500 tabular">→ {m.qty_after}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
       </Modal>
     </div>

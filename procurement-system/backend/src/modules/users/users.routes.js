@@ -1,5 +1,6 @@
 const express = require('express');
 const bcrypt = require('../../utils/password'); // lazy-loads bcrypt
+const { issueSession } = require('../../utils/session');
 const prisma = require('../../config/db');
 const { requireAuth, requireRole } = require('../../middleware/auth.middleware');
 const { ok, fail } = require('../../utils/response');
@@ -235,6 +236,8 @@ router.put('/:id(\\d+)', requireAuth, requireRole('Admin'), manageable, async (r
     if (phone !== undefined) data.phone = phone;
     if (typeof is_active === 'boolean') data.is_active = is_active;
     if (is_active === false && id === req.user.user_id) return fail(res, 'You cannot deactivate your own account', 400);
+    // Deactivation ends every session of that user at once.
+    if (is_active === false) data.token_version = { increment: 1 };
 
     const nextRole = role_name != null ? String(role_name) : req.target.role?.role_name;
     if (!isSuperAdmin(req.user) && nextRole !== FACULTY) {
@@ -279,9 +282,9 @@ router.put('/:id(\\d+)/reset-password', requireAuth, requireRole('Admin'), manag
     const hash = await bcrypt.hash(String(newPassword), 12);
     await prisma.user.update({
       where: { user_id: id },
-      data: { password: hash },
+      data: { password: hash, token_version: { increment: 1 }, failed_logins: 0, locked_until: null },
     });
-    return ok(res, null, 'Password reset successfully');
+    return ok(res, null, 'Password reset. The user was signed out everywhere.');
   } catch (err) {
     if (err.code === 'P2025') return fail(res, 'User not found', 404);
     next(err);
@@ -296,7 +299,7 @@ router.delete('/:id(\\d+)', requireAuth, requireRole('Admin'), manageable, async
     }
     await prisma.user.update({
       where: { user_id: id },
-      data: { is_active: false },
+      data: { is_active: false, token_version: { increment: 1 } },
     });
     return ok(res, null, 'User deactivated');
   } catch (err) {
@@ -322,11 +325,14 @@ router.put('/change-my-password', requireAuth, async (req, res, next) => {
     const valid = await bcrypt.compare(String(current_password), user.password);
     if (!valid) return fail(res, 'Current password is incorrect', 400);
 
+    if (Buffer.byteLength(String(new_password)) > 72) return fail(res, 'Password is too long (max 72 bytes)', 400);
     const hash = await bcrypt.hash(String(new_password), 12);
-    await prisma.user.update({
+    const changed = await prisma.user.update({
       where: { user_id: req.user.user_id },
-      data: { password: hash },
+      data: { password: hash, token_version: { increment: 1 } },
     });
+    // Keep this device signed in; every other session ends.
+    issueSession(res, { ...req.user, token_version: changed.token_version }, req.user.session_started, req.user.session_id);
 
     try {
       await sendPasswordChangedEmail({ to: user.email, name: user.name });
@@ -393,7 +399,7 @@ router.put('/:id(\\d+)/change-password', requireAuth, requireRole('Admin'), mana
     const hash = await bcrypt.hash(String(new_password), 12);
     await prisma.user.update({
       where: { user_id: id },
-      data: { password: hash },
+      data: { password: hash, token_version: { increment: 1 }, failed_logins: 0, locked_until: null },
     });
 
     try {

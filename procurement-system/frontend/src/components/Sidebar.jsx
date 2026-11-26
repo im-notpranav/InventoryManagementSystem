@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { LogOut, PanelLeft, Settings, X, ChevronsUpDown } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import api from '../api/axios';
+import api, { background } from '../api/axios';
 import { navFor } from './navConfig';
 import Avatar from './ui/Avatar';
 import { MlritMark } from './brand/Brand';
@@ -31,7 +31,7 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
   const billsBadge = user?.role === 'Accountant' || user?.role === 'Admin';
   usePolling(async () => {
     try {
-      const r = await api.get('/billing', { params: { status: user?.role === 'Accountant' ? 'reviewed,bill_approved' : 'reviewed' } });
+      const r = await api.get('/billing', { ...background, params: { status: user?.role === 'Accountant' ? 'reviewed,bill_approved' : 'reviewed' } });
       setPendingBills((r.data?.data || []).length);
     } catch {
       setPendingBills(0);

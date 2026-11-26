@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Eye, EyeOff, ArrowRight, Lock, Mail, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Eye, EyeOff, ArrowRight, Lock, Mail, CheckCircle2, AlertCircle, Clock } from 'lucide-react';
 import { useAuth, ROLE_HOMES } from '../../context/AuthContext';
 import { authApi } from '../../api/index.js';
 import { MlritMark, FullScreenLoader } from '../../components/brand/Brand';
@@ -37,7 +37,19 @@ export default function Login() {
   const { login, user, loading: authLoading } = useAuth();
   const reduced = useReducedMotion();
   const from = useLocation().state?.from;
-  const returnTo = from?.pathname && from.pathname !== '/' ? `${from.pathname}${from.search || ''}` : undefined;
+  const [params] = useSearchParams();
+  // ?next= is set when a session ended mid-task (see api/axios.js). Only same-site paths.
+  const next = params.get('next');
+  const safeNext = next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/login') ? next : undefined;
+  const returnTo = from?.pathname && from.pathname !== '/' ? `${from.pathname}${from.search || ''}` : safeNext;
+  // Why the last session ended (idle limit, 12-hour limit, password change), shown once.
+  const [endReason] = useState(() => {
+    try {
+      const r = sessionStorage.getItem('session_end_reason');
+      sessionStorage.removeItem('session_end_reason');
+      return r;
+    } catch { return null; }
+  });
 
   const [form, setForm] = useState({ email: '', password: '' });
   const [showPass, setShowPass] = useState(false);
@@ -64,7 +76,7 @@ export default function Login() {
       setSuccess(true);
       // Start loading the home page code while the success tick shows.
       prefetchPages(data.data.user?.role);
-      setTimeout(() => login(data.data.user, data.data.token, returnTo), 250);
+      setTimeout(() => login(data.data.user, data.data.session, returnTo), 250);
     } catch (err) {
       setError(errMsg(err, 'Invalid email or password.'));
     } finally {
@@ -146,6 +158,13 @@ export default function Login() {
             </div>
           </div>
 
+          {endReason && !error && !success && (
+            <div role="status" className="mt-5 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 px-4 py-3 text-sm">
+              <Clock className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>{endReason}</span>
+            </div>
+          )}
+
           <AnimatePresence initial={false}>
             {error && (
               <motion.div key="err" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden">
@@ -186,9 +205,9 @@ export default function Login() {
             <div>
               <div className="flex justify-between items-center mb-1.5">
                 <label htmlFor="password" className="block text-[13px] font-medium text-slate-700">Password</label>
-                <button type="button" className="text-xs text-brand-600 hover:text-brand-700 font-medium" onClick={() => setError('Ask your administrator to reset your password.')}>
+                <Link to="/forgot-password" state={{ email: form.email }} className="text-xs text-brand-600 hover:text-brand-700 font-medium">
                   Forgot password?
-                </button>
+                </Link>
               </div>
               <div className="relative">
                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />

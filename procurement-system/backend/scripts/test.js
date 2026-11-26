@@ -35,7 +35,7 @@ if (testUrl.toString() === real.toString()) throw new Error('Refusing to test ag
 const env = {
   ...process.env,
   DATABASE_URL: testUrl.toString(),
-  SMTP_USER: '', SMTP_PASS: '', SMTP_HOST: '',
+  SMTP_USER: '', SMTP_PASS: '', SMTP_HOST: '', BREVO_API_KEY: '', MAIL_FROM_EMAIL: '',
   DISABLE_SCHEDULER: '1',
   AUTH_RATE_LIMIT: '100000',
   GATE_RATE_LIMIT: '100000',

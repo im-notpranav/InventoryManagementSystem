@@ -160,15 +160,15 @@ router.get('/test-email', requireAuth, requireRole('Admin'), async (req, res, ne
   try {
     const user = await prisma.user.findUnique({ where: { user_id: req.user.user_id } });
     if (!user) return fail(res, 'User not found', 404);
-    const html = '<p style="font-family:Arial">This is a test email from the MLRIT procurement system. If you received this, SMTP is working.</p>';
-    const result = await sendMail(user.email, 'Procurement — SMTP test', html);
+    const html = '<p style="font-family:Arial">This is a test email from the MLRIT procurement system. If you received this, email is working.</p>';
+    const result = await sendMail(user.email, 'Procurement — email test', html);
     if (result.success === false) {
-      return res.status(500).json({ success: false, message: 'Failed to send email. Check the SMTP settings.' });
+      return res.status(500).json({ success: false, message: 'Failed to send email. Check BREVO_API_KEY and MAIL_FROM_EMAIL (or the SMTP settings).' });
     }
     return res.json({
       success: true,
       message: result.stubbed
-        ? 'SMTP is not configured. Email delivery was stubbed.'
+        ? 'Email is not configured. Delivery was stubbed.'
         : 'Test email sent successfully.',
       result: { ...result, to: user.email },
     });

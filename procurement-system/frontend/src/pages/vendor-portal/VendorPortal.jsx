@@ -716,8 +716,12 @@ function GatePassModal({ shipmentId, onClose }) {
       <img src="${esc(pass.qr)}" width="240" height="240" alt="QR"/><div class="code">${esc(pass.gate_code)}</div></div>
       <p><b>Vehicle:</b> ${esc(pass.vehicle_number)} &nbsp; <b>Packages:</b> ${esc(pass.num_packages)} &nbsp; <b>Arrival:</b> ${esc(fmtDate(pass.expected_arrival))}</p>
       <p><b>Invoice:</b> ${esc(pass.invoice_number)} &nbsp; <b>Work order:</b> ${esc(pass.wo_number)}</p>
-      <table>${rows}</table><script>window.onload=()=>window.print()</script></body></html>`);
+      <table>${rows}</table></body></html>`);
     w.document.close();
+    // Print from here: the strict CSP that the popup inherits blocks inline scripts.
+    const qr = w.document.images[0];
+    if (qr && !qr.complete) qr.onload = () => w.print();
+    else w.print();
   };
 
   return (

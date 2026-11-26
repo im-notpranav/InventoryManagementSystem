@@ -1,4 +1,7 @@
 require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -21,16 +24,58 @@ const PORT = process.env.PORT || 5000;
 app.disable('x-powered-by');
 // The API sits behind the Vite dev server (or a reverse proxy) on the same machine.
 // Trust X-Forwarded-For only from loopback, so rate limits see the real device address.
-app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
+// On a host such as Render, set TRUST_PROXY=1: a number is a count of proxy hops
+// (Express reads the text "1" as an IP address, so it is converted here).
+const trustProxy = process.env.TRUST_PROXY || 'loopback';
+app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+
+// The built frontend (npm run build in frontend/) is served from here too, so the
+// app and the API share one address and the session cookie stays first-party.
+// Set SERVE_FRONTEND=0 to turn it off.
+const DIST = path.join(__dirname, '..', 'frontend', 'dist');
+const DIST_INDEX = path.join(DIST, 'index.html');
+const serveFrontend = process.env.SERVE_FRONTEND !== '0' && fs.existsSync(DIST_INDEX);
+
+// index.html carries one inline script (theme before first paint) and one inline
+// onload handler (fonts). Allow exactly those by hash instead of 'unsafe-inline'.
+function inlineHashes() {
+  if (!serveFrontend) return { scripts: [], handlers: [] };
+  // The HTML parser turns CRLF into LF before the browser hashes a script, so hash
+  // the same text (a Windows checkout has CRLF on disk).
+  const html = fs.readFileSync(DIST_INDEX, 'utf8').replace(/\r\n?/g, '\n');
+  const hash = (code) => `'sha256-${crypto.createHash('sha256').update(code, 'utf8').digest('base64')}'`;
+  return {
+    scripts: [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => hash(m[1])),
+    handlers: [...html.matchAll(/\son[a-z]+="([^"]*)"/gi)].map((m) => hash(m[1])),
+  };
+}
+const inline = inlineHashes();
 
 app.use(helmet({
   crossOriginResourcePolicy: { policy: 'cross-origin' },
+  contentSecurityPolicy: {
+    useDefaults: true,
+    directives: {
+      'script-src': ["'self'", ...inline.scripts, ...(inline.handlers.length ? ["'unsafe-hashes'", ...inline.handlers] : [])],
+      // Handlers fall back to script-src above (Safari support for -attr is patchy).
+      'script-src-attr': null,
+      'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      'font-src': ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      'img-src': ["'self'", 'data:', 'blob:'],
+      'media-src': ["'self'", 'blob:'],
+      'connect-src': ["'self'"],
+      'frame-ancestors': ["'none'"],
+      'object-src': ["'none'"],
+      // Every asset is same-origin; upgrading would break a plain-http local run.
+      'upgrade-insecure-requests': null,
+    },
+  },
 }));
 
 app.use(cors({
   origin: (origin, callback) => {
     const allowed = [
-      process.env.FRONTEND_URL || 'http://localhost:5173',
+      (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/+$/, ''),
       'http://localhost:3000',
     ];
     // In development Vite moves to the next free port (5174, 5175, …) when 5173 is
@@ -70,11 +115,30 @@ app.use('/api', routes);
 app.get('/health', (req, res) =>
   res.json({ status: 'ok', timestamp: new Date().toISOString() }));
 
+if (serveFrontend) {
+  // Hashed files under /assets never change, so browsers may keep them a year.
+  // index.html is always revalidated, so a new deploy shows at the next load.
+  app.use(express.static(DIST, {
+    index: false,
+    maxAge: '1h',
+    setHeaders: (res, file) => {
+      if (file.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    },
+  }));
+  // Every other GET outside /api is a page of the app (React Router). A missing
+  // file (a path with an extension, e.g. an old hashed asset) gets a plain 404, not
+  // index.html, so the browser does not run HTML as a script.
+  app.get(/^\/(?!api(\/|$)|health$).*/, (req, res) => {
+    if (/\.[a-z0-9]+$/i.test(req.path)) return res.status(404).type('text').send('Not found');
+    res.sendFile(DIST_INDEX, { headers: { 'Cache-Control': 'no-cache' } });
+  });
+}
+
 app.use(errorMiddleware);
 
 app.listen(PORT, async () => {
   await dbReady;
-  console.log(`Backend running on http://localhost:${PORT} (ready in ${Date.now() - bootStart} ms)`);
+  console.log(`Backend running on http://localhost:${PORT} (ready in ${Date.now() - bootStart} ms)${serveFrontend ? ', serving frontend/dist' : ''}`);
   // Tests run with DISABLE_SCHEDULER=1 so no reminder or report job fires mid-test.
   if (process.env.DISABLE_SCHEDULER !== '1') startScheduler();
 });

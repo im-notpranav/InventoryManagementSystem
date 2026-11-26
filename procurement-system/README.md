@@ -20,7 +20,7 @@ A full-stack, enterprise-grade web application for digitizing and automating the
 - **🏢 Vendor Portal** - Dedicated vendor flows for quotations and PO fulfillment
 - **🛡️ Warranties** - Expiry tracking with automated alerts
 - **📅 Subscriptions** - Software/service subscription management
-- **🔔 Notifications** - Email (Nodemailer) + in-app
+- **🔔 Notifications** - Email (Brevo API, SMTP fallback) + in-app
 - **🤖 ProcureIQ AI Assistant** - OpenAI-powered (`gpt-4o-mini`) chatbot for natural-language queries and guided workflows
 
 ### Technical Highlights
@@ -45,7 +45,7 @@ cd procurement-system
 # Backend setup
 cd backend
 cp .env.example .env
-# Edit .env: DATABASE_URL, JWT_SECRET, OPENAI_API_KEY (for chatbot), SMTP_* (optional)
+# Edit .env: DATABASE_URL, JWT_SECRET, OPENAI_API_KEY (for chatbot), BREVO_API_KEY + MAIL_FROM_EMAIL (optional)
 
 npm install
 npx prisma generate
@@ -95,12 +95,10 @@ FRONTEND_URL="http://localhost:5173"
 # Chatbot (OpenAI)
 OPENAI_API_KEY="sk-..."
 
-# Email (optional; Nodemailer)
-SMTP_HOST="smtp.gmail.com"
-SMTP_PORT=587
-SMTP_USER=""
-SMTP_PASS=""
-SMTP_FROM_NAME="InventBot"
+# Email (optional): Brevo HTTPS API. SMTP_* is a fallback when BREVO_API_KEY is empty.
+BREVO_API_KEY=""
+MAIL_FROM_EMAIL=""   # a sender verified in Brevo
+MAIL_FROM_NAME="MLRIT Procurement"
 
 # Seed overrides (optional; see prisma/seed.js)
 # SEED_ADMIN_PASSWORD=...
@@ -117,13 +115,28 @@ npm run backup  # pg_dump of the real database to ~/procurement-backups (outside
 ```
 
 `npm test` creates `<db>_test`, runs the migrations and the seed, and starts the API on port 5055.
-SMTP is blanked and the scheduler is off, so no email is sent. Then it runs `backend/tests/*.test.js`:
+Email (Brevo and SMTP) is blanked and the scheduler is off, so no email is sent. Then it runs `backend/tests/*.test.js`:
 the whole order cycle, sessions, races, bad input, access rules and each workflow feature.
 The test database is dropped at the end. Set `KEEP_TEST_DB=1` to keep it.
 The real database is never touched.
 
 Before `prisma migrate deploy` on a database you need to keep, run `npm run backup` first.
 Restore with `pg_restore --clean -d <db> <file>.dump`.
+
+### Hosting
+
+The API serves the built frontend (`frontend/dist`) when it exists, so one service runs the whole app
+on one address and the session cookie stays first-party. Do not split the frontend and the API across
+two sites: the `SameSite=Lax` cookie would not be sent.
+
+- Build: `cd frontend && npm ci --include=dev && npm run build && cd ../backend && npm ci --include=dev && npx prisma generate && npx prisma migrate deploy`
+- Start: `cd backend && node server.js`
+- Environment: `NODE_ENV=production`, `DATABASE_URL`, `JWT_SECRET`, `TRUST_PROXY=1`, `FRONTEND_URL` (the public https address),
+  `BREVO_API_KEY`, `MAIL_FROM_EMAIL`.
+- `--include=dev` is needed: with `NODE_ENV=production` npm skips Vite and the Prisma CLI.
+- Pages get a strict Content-Security-Policy. The inline script and handler in `index.html` are allowed by hash,
+  computed from `frontend/dist/index.html` at start-up.
+- Uploads are written to `backend/uploads`. On a host with a temporary disk (Render free) they are lost on each restart.
 
 ### Demo accounts (after `npm run seed`)
 
@@ -181,7 +194,7 @@ The super admin sees every department.
 
 | Module             | Base path / notes |
 |--------------------|-------------------|
-| Auth               | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/forgot-password`, `GET/POST /api/auth/reset-password/:token`, `GET /api/auth/test-email` (Admin, SMTP check) |
+| Auth               | `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/forgot-password`, `GET/POST /api/auth/reset-password/:token`, `GET /api/auth/test-email` (Admin, email check) |
 | My tasks           | `GET /api/tasks` (what the signed-in person must do next, per role) |
 | Users              | `/api/users` |
 | Roles              | `/api/roles` |
@@ -237,7 +250,7 @@ Requires `OPENAI_API_KEY` in `backend/.env`.
 | Database       | PostgreSQL 15                 |
 | Auth           | JWT + bcrypt                  |
 | AI assistant   | OpenAI API (`gpt-4o-mini`)    |
-| Email          | Nodemailer                    |
+| Email          | Brevo API (Nodemailer fallback) |
 | Scheduler      | node-cron                     |
 | UI motion      | React Bits (reactbits.dev) components, Motion (Framer), GSAP, OGL |
 

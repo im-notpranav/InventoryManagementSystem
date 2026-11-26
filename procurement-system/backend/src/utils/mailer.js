@@ -2,25 +2,35 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 
+// Email goes out through the Brevo HTTPS API (port 443). Many free hosts, Render
+// among them, block the SMTP ports 25, 465 and 587. SMTP stays as a fallback for a
+// machine without a Brevo key. With neither set, emails are only logged.
 const cfg = {
-  host:     process.env.SMTP_HOST || 'smtp.gmail.com',
-  port:     parseInt(process.env.SMTP_PORT) || 587,
-  secure:   process.env.SMTP_SECURE === 'true',
-  user:     process.env.SMTP_USER || '',
-  pass:     process.env.SMTP_PASS || '',
-  fromName: process.env.SMTP_FROM_NAME || 'MLRIT Procurement',
+  brevoKey:  process.env.BREVO_API_KEY || '',
+  host:      process.env.SMTP_HOST || 'smtp.gmail.com',
+  port:      parseInt(process.env.SMTP_PORT) || 587,
+  secure:    process.env.SMTP_SECURE === 'true',
+  user:      process.env.SMTP_USER || '',
+  pass:      process.env.SMTP_PASS || '',
+  fromName:  process.env.MAIL_FROM_NAME || process.env.SMTP_FROM_NAME || 'MLRIT Procurement',
+  // Brevo only sends from an address verified in Brevo (Senders, domains & IPs).
+  fromEmail: process.env.MAIL_FROM_EMAIL || process.env.SMTP_USER || '',
 };
+const BREVO_URL = 'https://api.brevo.com/v3/smtp/email';
 
 const PLACEHOLDER_PATTERNS = ['your_', 'changeme', 'placeholder', 'example', 'xxx', 'test@', '_here'];
 const looksReal = (val) => val.length > 5 && !PLACEHOLDER_PATTERNS.some((p) => val.toLowerCase().includes(p));
-const isConfigured = looksReal(cfg.user) && looksReal(cfg.pass);
+const provider = looksReal(cfg.brevoKey) && looksReal(cfg.fromEmail) ? 'brevo'
+  : looksReal(cfg.user) && looksReal(cfg.pass) ? 'smtp'
+  : null;
+const isConfigured = provider !== null;
 
 // nodemailer is loaded and the SMTP connection opened on first use, not at boot:
 // requiring it and the TLS handshake used to add to every server start.
 let transporter = null;
 
 function getTransporter() {
-  if (!isConfigured) return null;
+  if (provider !== 'smtp') return null;
   if (!transporter) {
     const nodemailer = require('nodemailer');
     transporter = nodemailer.createTransport({
@@ -36,9 +46,14 @@ function getTransporter() {
   return transporter;
 }
 
-if (!isConfigured) {
-  console.warn('[MAILER] SMTP not configured. Emails will be logged to console only.');
-  console.warn('[MAILER] Set SMTP_USER and SMTP_PASS in backend/.env');
+if (provider === 'brevo') {
+  console.log('[MAILER] Sending through Brevo as ' + cfg.fromEmail);
+} else if (provider === 'smtp') {
+  console.log('[MAILER] Sending through SMTP (' + cfg.host + ':' + cfg.port + ')');
+} else {
+  console.warn('[MAILER] Email not configured. Emails will be logged to console only.');
+  console.warn('[MAILER] Set BREVO_API_KEY and MAIL_FROM_EMAIL in backend/.env');
+  if (looksReal(cfg.brevoKey)) console.warn('[MAILER] BREVO_API_KEY is set but MAIL_FROM_EMAIL is missing.');
 }
 
 // ─── MLRIT brand (same values as the frontend theme) ──────────
@@ -66,6 +81,17 @@ try {
   logoBuffer = fs.readFileSync(LOGO_FILE);
 } catch (err) {
   console.warn('[MAILER] Logo not found at ' + LOGO_FILE + '. Emails will use the text header only.');
+}
+
+// SMTP sends the logo inside the message (CID). The Brevo API has no inline parts,
+// so there the logo is linked from the live site (frontend/public/brand), and only
+// when that site is on https: a mail client cannot reach localhost.
+function logoSrc() {
+  if (provider === 'brevo') {
+    var site = frontendUrl();
+    return /^https:\/\//i.test(site) ? site + '/brand/mlrit-logo.png' : null;
+  }
+  return logoBuffer ? 'cid:' + LOGO_CID : null;
 }
 
 function logoAttachment() {
@@ -103,9 +129,10 @@ function frontendUrl() {
 function baseTemplate(content, opts) {
   var preheader = (opts && opts.preheader) || '';
   var portal = frontendUrl();
-  var logoCell = logoBuffer
+  var logo = logoSrc();
+  var logoCell = logo
     ? '<td width="52" valign="middle" style="width:52px;padding-right:14px;">' +
-      '<img src="cid:' + LOGO_CID + '" width="52" height="52" alt="MLRIT logo" style="display:block;width:52px;height:52px;border:0;outline:none;text-decoration:none;">' +
+      '<img src="' + esc(logo) + '" width="52" height="52" alt="MLRIT logo" style="display:block;width:52px;height:52px;border:0;outline:none;text-decoration:none;">' +
       '</td>'
     : '';
   return [
@@ -240,6 +267,8 @@ async function sendMail(to, subject, html, attachments, text) {
   var files = (attachments || []).slice();
   if (logoBuffer && body.indexOf('cid:' + LOGO_CID) !== -1) files.push(logoAttachment());
 
+  if (provider === 'brevo') return sendViaBrevo(to, subject, body, attachments, text);
+
   const transporter = getTransporter();
   if (!transporter) {
     var userFiles = (attachments || []).length;
@@ -248,7 +277,7 @@ async function sendMail(to, subject, html, attachments, text) {
   }
   try {
     const info = await transporter.sendMail({
-      from: { name: cfg.fromName, address: cfg.user },
+      from: { name: cfg.fromName, address: cfg.fromEmail },
       to: to,
       subject: subject,
       text: text || htmlToText(body),
@@ -257,6 +286,47 @@ async function sendMail(to, subject, html, attachments, text) {
     });
     console.log('[MAILER] Sent to ' + to + ' | ID: ' + info.messageId);
     return { success: true, messageId: info.messageId };
+  } catch (err) {
+    console.error('[MAILER] Failed to send to ' + to + ':', err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+// Brevo transactional API. attachments: nodemailer format ({ filename, content }
+// or { filename, path }); Brevo takes them as base64.
+async function sendViaBrevo(to, subject, html, attachments, text) {
+  var recipients = (Array.isArray(to) ? to : String(to || '').split(','))
+    .map(function (a) { return String(a).trim(); })
+    .filter(Boolean)
+    .map(function (email) { return { email: email }; });
+  if (!recipients.length) return { success: false, error: 'No recipient' };
+  var payload = {
+    sender: { name: cfg.fromName, email: cfg.fromEmail },
+    to: recipients,
+    subject: subject,
+    htmlContent: html,
+    textContent: text || htmlToText(html),
+  };
+  var files = (attachments || []).map(function (a) {
+    var data = a.content != null ? a.content : fs.readFileSync(a.path);
+    return { name: a.filename || path.basename(a.path || 'attachment'), content: Buffer.from(data).toString('base64') };
+  });
+  if (files.length) payload.attachment = files;
+  try {
+    const res = await fetch(BREVO_URL, {
+      method: 'POST',
+      headers: { 'api-key': cfg.brevoKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json().catch(function () { return {}; });
+    if (!res.ok) {
+      var reason = 'Brevo ' + res.status + (data.message ? ': ' + data.message : '');
+      console.error('[MAILER] Failed to send to ' + to + ': ' + reason);
+      return { success: false, error: reason };
+    }
+    console.log('[MAILER] Sent to ' + to + ' | ID: ' + data.messageId);
+    return { success: true, messageId: data.messageId };
   } catch (err) {
     console.error('[MAILER] Failed to send to ' + to + ':', err.message);
     return { success: false, error: err.message };
@@ -350,6 +420,7 @@ function sendPasswordChangedEmail(opts) {
 }
 
 module.exports = {
+  provider,
   sendMail, sendNotice, sendWelcomeEmail,
   sendPasswordChangedEmail,
   // For previews and tests: build a message without sending it.

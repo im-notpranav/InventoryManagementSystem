@@ -112,8 +112,26 @@ app.use('/api', requireAjaxHeader, cleanupFailedUploads, rejectHugeStrings);
 
 app.use('/api', routes);
 
-app.get('/health', (req, res) =>
-  res.json({ status: 'ok', timestamp: new Date().toISOString() }));
+// Uptime check (e.g. UptimeRobot): 200 when the server and the database answer, 503 when the
+// database does not answer within 5 s. Public, so it never shows error details.
+app.get('/health', async (req, res) => {
+  const started = Date.now();
+  let timer;
+  try {
+    await Promise.race([
+      prisma.$queryRaw`SELECT 1`,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 5000); }),
+    ]);
+    res.set('Cache-Control', 'no-store');
+    return res.json({ status: 'ok', db: 'ok', db_ms: Date.now() - started, timestamp: new Date().toISOString() });
+  } catch (err) {
+    console.error('[HEALTH] database check failed:', err.message);
+    res.set('Cache-Control', 'no-store');
+    return res.status(503).json({ status: 'error', db: 'down', timestamp: new Date().toISOString() });
+  } finally {
+    clearTimeout(timer);
+  }
+});
 
 if (serveFrontend) {
   // Hashed files under /assets never change, so browsers may keep them a year.

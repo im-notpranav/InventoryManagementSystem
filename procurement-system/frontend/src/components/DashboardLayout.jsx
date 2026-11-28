@@ -18,7 +18,7 @@ export default function DashboardLayout() {
   const location = useLocation();
   const reduced = useReducedMotion();
 
-  const chatbotAllowed = user && ['Admin', 'Department User'].includes(user.role);
+  const chatbotAllowed = user && ['Admin', 'Department User', 'Accountant'].includes(user.role);
   const meta = PAGE_META[location.pathname] || { title: 'MLRIT Procurement' };
 
   // Security staff use a phone at the gate: no sidebar, big targets, one job.

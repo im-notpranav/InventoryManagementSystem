@@ -1,4 +1,4 @@
-// Monthly report as a PDF (pdfkit). Built from reports.data.monthlyReport().
+// Report as a PDF (pdfkit). Built from reports.data.periodReport() (a month, quarter, financial year or date range).
 // The standard PDF fonts have no rupee glyph, so amounts are written "Rs. 1,23,000".
 let PDFDocument = null; // loaded on first use, not at boot
 
@@ -19,13 +19,15 @@ function renderMonthlyPdf(report) {
   PDFDocument = PDFDocument || require('pdfkit');
   const doc = new PDFDocument({ size: 'A4', margin: M, bufferPages: true, info: { Title: `Procurement report ${report.label}`, Author: 'MLRIT Procurement' } });
   const W = doc.page.width - M * 2;
+  const P = report.period || { kind: 'month', noun: 'this month', prev: 'last month', unit: 'month' };
+  const atEnd = new Date(report.as_of) < new Date(report.generated_at) - 60e3 ? `the end of the ${P.unit}` : 'today';
 
   // ── Header ──
   doc.rect(0, 0, doc.page.width, 6).fill(C.green);
   doc.rect(0, 0, doc.page.width * 0.34, 6).fill(C.leaf);
   doc.fillColor(C.orange).font('Helvetica-Bold').fontSize(22).text('MLRIT', M, 26);
   doc.fillColor(C.green).font('Helvetica-Bold').fontSize(8).text('MLR INSTITUTE OF TECHNOLOGY  ·  PROCUREMENT', M, 52, { characterSpacing: 1 });
-  doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(18).text(`Monthly report: ${report.label}`, M, 74);
+  doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(18).text(`${P.kind === 'month' ? 'Monthly report' : 'Procurement report'}: ${report.label}`, M, 74);
   doc.fillColor(C.muted).font('Helvetica').fontSize(10)
     .text(`${report.department ? `Department: ${report.department}` : 'All departments'}  ·  Generated ${d(report.generated_at)}`, M, 97);
   doc.moveTo(M, 116).lineTo(M + W, 116).strokeColor(C.line).lineWidth(1).stroke();
@@ -44,8 +46,8 @@ function renderMonthlyPdf(report) {
     ['Overdue work orders', String(s.overdue_orders)],
     ['Subscriptions renewed', rs(s.subscription_spend)],
     ['WOs cancelled / declined', String(s.cancelled_orders)],
-    ['Expiring next month', String(s.expiring_next_month)],
-    ['Paid last month', rs(s.paid_last_month)],
+    [`Expiring in ${report.tracker.next_month_label}`, String(s.expiring_next_month)],
+    [`Paid ${P.prev}`, rs(s.paid_last_month)],
   ];
   const tw = (W - 3 * 8) / 4;
   const top = doc.y;
@@ -57,9 +59,8 @@ function renderMonthlyPdf(report) {
     doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(13).text(value, x + 8, y + 22, { width: tw - 16 });
   });
   doc.y = top + Math.ceil(tiles.length / 4) * 54 + 6;
-  const cutOff = new Date(report.as_of) < new Date(report.generated_at) - 60e3 ? 'month end' : 'today';
   doc.fillColor(C.muted).font('Helvetica-Oblique').fontSize(8)
-    .text(`Unpaid bills and overdue orders are as of ${cutOff}. On time = by the deadline first agreed.`, M, doc.y, { width: W });
+    .text(`Unpaid bills and overdue orders are as of ${atEnd}. Stock levels are as of today. On time = by the deadline first agreed.`, M, doc.y, { width: W });
   doc.moveDown(0.4);
 
   // ── Highlights ──
@@ -72,27 +73,27 @@ function renderMonthlyPdf(report) {
 
   // ── 6-month trend (bars) ──
   if (doc.y + 160 > doc.page.height - M - 20) doc.addPage();
-  section(doc, 'Spending trend (last 6 months)', W);
+  section(doc, 'Spending trend (by month)', W);
   const chartTop = doc.y + 8;
   barChart(doc, report.spending.trend, M, chartTop, W, 110);
   doc.y = chartTop + 124;
 
   // ── Tables ──
-  table(doc, 'Time per stage (steps finished this month)', [
+  table(doc, `Time per stage (steps finished ${P.noun})`, [
     ['Step', W - 4 * 70], ['Finished', 70, 'right'], ['Average', 70, 'right'], ['Longest', 70, 'right'], ['Longest item', 70],
-  ], report.stages.map((x) => [x.label, x.count, days(x.avg_days), days(x.max_days), x.slowest || '—']), W, 'No step was finished this month.');
+  ], report.stages.map((x) => [x.label, x.count, days(x.avg_days), days(x.max_days), x.slowest || '—']), W, `No step was finished ${P.noun}.`);
 
   table(doc, 'Orders placed', [
     ['Request', 78], ['Department', 66], ['Raised by', 78], ['Date', 62], ['Items', W - 78 - 66 - 78 - 62 - 66], ['Status', 66],
-  ], report.orders.list.map((o) => [o.pr_number, o.department, o.requested_by, d(o.requested_at), o.items, STATUS[o.status] || o.status]), W, 'No requests were raised this month.');
+  ], report.orders.list.map((o) => [o.pr_number, o.department, o.requested_by, d(o.requested_at), o.items, STATUS[o.status] || o.status]), W, `No requests were raised ${P.noun}.`);
 
   table(doc, 'Deliveries received at the gate', [
     ['Delivery', 80], ['Vendor', 90], ['Request', 78], ['Received', 62], ['Items', W - 80 - 90 - 78 - 62 - 46], ['On time', 46],
-  ], report.deliveries.map((x) => [x.shipment_number, x.vendor, x.pr_number, d(x.received_at), x.items, x.on_time ? 'Yes' : 'Late']), W, 'No deliveries arrived this month.');
+  ], report.deliveries.map((x) => [x.shipment_number, x.vendor, x.pr_number, d(x.received_at), x.items, x.on_time ? 'Yes' : 'Late']), W, `No deliveries arrived ${P.noun}.`);
 
   table(doc, 'Payments made', [
     ['Date', 62], ['Vendor', 104], ['Invoice', 76], ['Work order', 90], ['Mode / ref', W - 62 - 104 - 76 - 90 - 80], ['Amount', 80, 'right'],
-  ], report.spending.payments.map((p) => [d(p.paid_on), p.vendor, p.invoice_number, p.wo_number, [p.mode, p.ref].filter(Boolean).join(' · '), rs(p.amount)]), W, 'No payments were made this month.');
+  ], report.spending.payments.map((p) => [d(p.paid_on), p.vendor, p.invoice_number, p.wo_number, [p.mode, p.ref].filter(Boolean).join(' · '), rs(p.amount)]), W, `No payments were made ${P.noun}.`);
 
   const split = (title, rows) => table(doc, title, [['Name', W - 120], ['Amount', 120, 'right']], rows.map((r) => [r.name, rs(r.amount)]), W, 'Nothing to show.');
   if (!report.department) split('Committed by department (work orders issued)', report.spending.committed_by_department);
@@ -102,9 +103,9 @@ function renderMonthlyPdf(report) {
   table(doc, 'Vendor performance', [
     ['Vendor', W - 8 * 50], ['Invited', 50, 'right'], ['Quoted', 50, 'right'], ['Won', 50, 'right'], ['Delivered', 50, 'right'],
     ['On time', 50, 'right'], ['Mismatch', 50, 'right'], ['Rejected', 50, 'right'], ['Paid (Rs.)', 50, 'right'],
-  ], report.vendors.map((v) => [v.vendor, v.invited, v.quoted, v.won, v.delivered, pct(v.on_time_rate), v.mismatches, pct(v.rejection_rate), Number(v.paid).toLocaleString('en-IN')]), W, 'No vendor activity this month.');
+  ], report.vendors.map((v) => [v.vendor, v.invited, v.quoted, v.won, v.delivered, pct(v.on_time_rate), v.mismatches, pct(v.rejection_rate), Number(v.paid).toLocaleString('en-IN')]), W, `No vendor activity ${P.noun}.`);
 
-  table(doc, `Overdue work orders (as of ${new Date(report.as_of) < new Date(report.generated_at) - 60e3 ? 'month end' : 'today'})`, [
+  table(doc, `Overdue work orders (as of ${atEnd})`, [
     ['Work order', 90], ['Vendor', 110], ['Was due', 70], ['Days late', 56, 'right'], ['Still open', W - 90 - 110 - 70 - 56],
   ], report.overdue.map((o) => [o.wo_number, o.vendor, d(o.due), o.days_late, o.open]), W, 'No work order was overdue.');
 
@@ -121,16 +122,27 @@ function renderMonthlyPdf(report) {
   ], [
     ...t.renewals.map((r) => [`${r.service}${r.provider ? ` (${r.provider})` : ''}${r.auto ? ' · auto' : ''}`, r.department, d(r.renewed_on), d(r.valid_until), r.cycle, r.cost == null ? '—' : rs(r.cost)]),
     ...t.new_subscriptions.map((r) => [`${r.service}${r.provider ? ` (${r.provider})` : ''} · new`, r.department, d(r.started_on), '—', r.cycle, r.cost == null ? '—' : rs(r.cost)]),
-  ], W, 'No subscription was renewed or started this month.');
+  ], W, `No subscription was renewed or started ${P.noun}.`);
 
   table(doc, `Expiring in ${t.next_month_label}`, [
     ['Item', W - 70 - 80 - 66 - 90], ['Type', 70], ['Department', 80], ['Expires', 66], ['Note', 90],
   ], [
     ...t.expiring_subscriptions.map((x) => [`${x.service}${x.provider ? ` (${x.provider})` : ''}`, 'Subscription', x.department, d(x.expiry_date), x.auto_renew ? 'Auto-renews' : (x.cost == null ? '' : `${rs(x.cost)} / ${x.cycle}`)]),
     ...t.expiring_warranties.map((x) => [`${x.product}${x.serial_number ? ` · SN ${x.serial_number}` : ''}${x.quantity > 1 ? ` × ${x.quantity}` : ''}`, 'Warranty', x.department, d(x.end_date), x.vendor || '']),
-  ], W, 'Nothing expires next month.');
+  ], W, `Nothing expires in ${t.next_month_label}.`);
   if (t.warranties_registered) {
-    doc.fillColor(C.muted).font('Helvetica').fontSize(9).text(`${t.warranties_registered} warranty record(s) were registered this month.`, M, doc.y, { width: W });
+    doc.fillColor(C.muted).font('Helvetica').fontSize(9).text(`${t.warranties_registered} warranty record(s) were registered ${P.noun}.`, M, doc.y, { width: W });
+  }
+
+  // ── Stock ──
+  const st = report.stock;
+  if (st) {
+    table(doc, `Stock: ${st.items} item(s) tracked, ${st.out_count} out of stock, ${st.low_count} low (as of today)`, [
+      ['Item', W - 80 - 60 - 70], ['Department', 80], ['In stock', 60, 'right'], ['Reorder at', 70, 'right'],
+    ], st.low.map((x) => [x.product, x.department, `${x.quantity} ${x.unit || ''}`.trim(), x.reorder_point]), W, 'No item is low or out of stock.');
+    table(doc, `Stock issued ${P.noun} (${st.issued_units} unit(s); ${st.received_units} received)`, [
+      ['Date', 62], ['Item', W - 62 - 80 - 50 - 110], ['Department', 80], ['Qty', 50, 'right'], ['Issued to', 110],
+    ], st.issues.map((x) => [d(x.at), x.product, x.department, x.quantity, x.issued_to || x.reason || '—']), W, `No stock was issued ${P.noun}.`);
   }
 
   // ── Footer on every page ──

@@ -1,22 +1,27 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
-import { Bot, X, Send, Trash2, Maximize2, Package, AlertTriangle, ClipboardList, Shield, Store, BarChart3 } from 'lucide-react';
+import { Bot, X, Send, Trash2, Maximize2, AlertTriangle, BarChart3, ClipboardList, FileBarChart, IndianRupee, Receipt, Shield, ShoppingCart, Store, Truck } from 'lucide-react';
 import useChatbotStore from '../store/chatbot.store';
 import { chatbotApi } from '../api/index.js';
 import { useAuth } from '../context/AuthContext';
-import { MessageBubble, TypingDots, BotAvatar } from './chat/ChatParts';
+import { MessageBubble, TypingDots, BotAvatar, startersFor } from './chat/ChatParts';
 import { useReducedMotion } from '../hooks';
 import { cn } from '../lib/utils';
 
-const STARTERS = [
-  { icon: BarChart3, title: 'Daily summary', msg: 'What needs my attention today?', tone: 'bg-brand-50 text-brand-700' },
-  { icon: Package, title: 'Check stock', msg: 'Show all stock levels', tone: 'bg-emerald-50 text-emerald-700' },
-  { icon: AlertTriangle, title: 'Low stock', msg: 'What items are running low?', tone: 'bg-amber-50 text-amber-700' },
-  { icon: ClipboardList, title: 'My requests', msg: 'Show my purchase requests', tone: 'bg-blue-50 text-blue-700' },
-  { icon: Shield, title: 'Warranties', msg: 'Show expiring warranties', tone: 'bg-violet-50 text-violet-700' },
-  { icon: Store, title: 'Vendors', msg: 'Show all vendors', tone: 'bg-teal-50 text-teal-700' },
-];
+// Icon and colour of each starter prompt (see startersFor).
+const STYLE = {
+  today: { icon: Truck, tone: 'bg-blue-50 text-blue-700' },
+  spend: { icon: IndianRupee, tone: 'bg-violet-50 text-violet-700' },
+  report: { icon: FileBarChart, tone: 'bg-brand-50 text-brand-700' },
+  summary: { icon: BarChart3, tone: 'bg-brand-50 text-brand-700' },
+  stock: { icon: AlertTriangle, tone: 'bg-amber-50 text-amber-700' },
+  requests: { icon: ClipboardList, tone: 'bg-blue-50 text-blue-700' },
+  bills: { icon: Receipt, tone: 'bg-emerald-50 text-emerald-700' },
+  warranty: { icon: Shield, tone: 'bg-violet-50 text-violet-700' },
+  raise: { icon: ShoppingCart, tone: 'bg-pink-50 text-pink-700' },
+  vendors: { icon: Store, tone: 'bg-teal-50 text-teal-700' },
+};
 
 const THINKING = ['Checking database…', 'Analysing your request…', 'Looking that up…', 'Scanning inventory…', 'Almost ready…'];
 const MAX = 500;
@@ -75,6 +80,7 @@ export default function ChatbotWidget() {
   };
 
   const showStarters = messages.length <= 1 && !isLoading;
+  const starters = startersFor(user?.role).map((x) => ({ ...x, ...STYLE[x.key], msg: x.prompt }));
 
   return (
     <>
@@ -135,7 +141,7 @@ export default function ChatbotWidget() {
                 <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }} className="pt-1">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400 px-1 mb-2">Try one of these</p>
                   <div className="grid grid-cols-2 gap-2">
-                    {STARTERS.map((c, i) => (
+                    {starters.map((c, i) => (
                       <motion.button key={c.title} type="button" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.05 * i }} onClick={() => send(c.msg)} className="text-left rounded-xl border border-slate-200 bg-surface p-3 hover:border-brand-300 hover:shadow-card transition group">
                         <span className={cn('w-7 h-7 rounded-lg grid place-items-center', c.tone)}><c.icon className="w-3.5 h-3.5" /></span>
                         <p className="text-xs font-semibold text-slate-800 mt-2 group-hover:text-brand-800">{c.title}</p>
@@ -164,7 +170,7 @@ export default function ChatbotWidget() {
                   value={input}
                   onChange={(e) => setInput(e.target.value.slice(0, MAX))}
                   onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
-                  placeholder="Ask about stock, orders, warranties…"
+                  placeholder="Ask about stock, orders, reports…"
                   className="flex-1 bg-transparent py-2.5 text-sm outline-none placeholder:text-slate-400"
                 />
                 <motion.button whileTap={{ scale: 0.92 }} type="button" onClick={() => send()} disabled={!input.trim() || isLoading} className="w-8 h-8 rounded-lg grid place-items-center bg-brand-500 text-white disabled:bg-slate-200 disabled:text-slate-400 transition shrink-0" aria-label="Send">

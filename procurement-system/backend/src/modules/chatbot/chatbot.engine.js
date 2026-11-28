@@ -1,4 +1,5 @@
-const { inventoryScope } = require('../../utils/departments');
+const { inventoryScope, DEPARTMENT_ROLES } = require('../../utils/departments');
+const { handleReportQuestion } = require('./chatbot.reports');
 
 const INTENTS = [
   {
@@ -425,6 +426,10 @@ const safeHandler = (handler, fallbackSuggestions = ['Help', 'Show inventory']) 
 
 // Stock answers follow the same department scope as the Inventory page.
 const stockScope = ({ userRole, userDept }) => inventoryScope({ role: userRole, department: userDept });
+// Requests, work orders and bills: HODs and faculty see their own department only (as on the
+// Purchase Requests, Work Orders and Billing pages); the super admin and the accountant see all.
+const prScope = ({ userRole, userDept }) => (userDept && DEPARTMENT_ROLES.includes(userRole)
+  ? { department: { equals: userDept, mode: 'insensitive' } } : {});
 
 const handleCheckStockItem = safeHandler(async ({ prisma, extracted, userRole, userDept }) => {
   if (!extracted.extractedProduct) {
@@ -564,8 +569,9 @@ const handleMyRequests = safeHandler(async ({ prisma, userId }) => {
   };
 });
 
-const handleAllRequests = safeHandler(async ({ prisma }) => {
+const handleAllRequests = safeHandler(async ({ prisma, ...who }) => {
   const requests = await prisma.purchaseRequest.findMany({
+    where: prScope(who),
     take: 15,
     orderBy: { requested_at: 'desc' },
     include: { items: { include: { product: true } }, user: true },
@@ -603,15 +609,15 @@ const STATUS_LABELS = {
 const statusLabel = (s) => STATUS_LABELS[String(s || '').toLowerCase()] || s;
 const itemsLabel = (pr) => (pr.items || []).map((i) => `${i.product?.name || 'Item'} x${formatNumber(i.quantity)}`).join(', ') || 'No items';
 
-const handleRequestStatus = safeHandler(async ({ prisma, extracted }) => {
+const handleRequestStatus = safeHandler(async ({ prisma, extracted, ...who }) => {
   if (!extracted.extractedPRNumber) {
     return {
       text: 'Please provide a PR number like PR-2026-IT-0001.',
       suggestions: ['Status of PR-2026-IT-0001', 'Show my requests'],
     };
   }
-  const request = await prisma.purchaseRequest.findUnique({
-    where: { pr_number: extracted.extractedPRNumber.toUpperCase() },
+  const request = await prisma.purchaseRequest.findFirst({
+    where: { pr_number: extracted.extractedPRNumber.toUpperCase(), ...prScope(who) },
     include: { items: { include: { product: true } }, user: true },
   });
   if (!request) {
@@ -627,8 +633,9 @@ const handleRequestStatus = safeHandler(async ({ prisma, extracted }) => {
   };
 });
 
-const handleWorkOrders = safeHandler(async ({ prisma }) => {
+const handleWorkOrders = safeHandler(async ({ prisma, ...who }) => {
   const orders = await prisma.workOrder.findMany({
+    where: { request: prScope(who) },
     take: 10,
     orderBy: { created_at: 'desc' },
     include: { vendor: true, request: { include: { items: { include: { product: true } } } } },
@@ -642,15 +649,15 @@ const handleWorkOrders = safeHandler(async ({ prisma }) => {
   };
 });
 
-const handleWOStatus = safeHandler(async ({ prisma, extracted }) => {
+const handleWOStatus = safeHandler(async ({ prisma, extracted, ...who }) => {
   if (!extracted.extractedWONumber) {
     return {
       text: 'Please provide a WO number like WO-2026-IT-0001.',
       suggestions: ['Status of WO-2026-IT-0001', 'Show work orders'],
     };
   }
-  const wo = await prisma.workOrder.findUnique({
-    where: { wo_number: extracted.extractedWONumber.toUpperCase() },
+  const wo = await prisma.workOrder.findFirst({
+    where: { wo_number: extracted.extractedWONumber.toUpperCase(), request: prScope(who) },
     include: {
       vendor: true,
       request: { include: { items: { include: { product: true } } } },
@@ -725,11 +732,11 @@ const handleDailySummary = safeHandler(async ({ prisma, ...who }) => {
 
   const [inventory, pendingPRs, activeWOs, warranties, subscriptions, pendingBills] = await Promise.all([
     prisma.inventory.findMany({ where: stockScope(who) }),
-    prisma.purchaseRequest.findMany({ where: { status: 'pending' } }),
-    prisma.workOrder.findMany({ where: { status: { in: ['issued', 'in_delivery'] } } }),
+    prisma.purchaseRequest.findMany({ where: { status: 'pending', ...prScope(who) } }),
+    prisma.workOrder.findMany({ where: { status: { in: ['issued', 'in_delivery'] }, request: prScope(who) } }),
     prisma.warranty.findMany({ where: { ...stockScope(who), end_date: { gte: today, lte: within30 } } }),
     prisma.subscription.findMany({ where: { ...stockScope(who), expiry_date: { gte: today, lte: within30 } } }),
-    prisma.shipment.findMany({ where: { status: { in: ['reviewed', 'bill_approved'] } } }),
+    prisma.shipment.findMany({ where: { status: { in: ['reviewed', 'bill_approved'] }, wo: { request: prScope(who) } } }),
   ]);
 
   const lowStock = inventory.filter((item) => Number(item.quantity_available) <= Number(item.reorder_point || 0));
@@ -756,9 +763,9 @@ const handleDailySummary = safeHandler(async ({ prisma, ...who }) => {
   };
 });
 
-const handlePendingBills = safeHandler(async ({ prisma }) => {
+const handlePendingBills = safeHandler(async ({ prisma, ...who }) => {
   const bills = await prisma.shipment.findMany({
-    where: { status: { in: ['reviewed', 'bill_approved'] } },
+    where: { status: { in: ['reviewed', 'bill_approved'] }, wo: { request: prScope(who) } },
     include: { wo: { include: { vendor: true } } },
     orderBy: { reviewed_at: 'asc' },
     take: 10,
@@ -775,17 +782,26 @@ const handlePendingBills = safeHandler(async ({ prisma }) => {
   };
 });
 
-const handleHelp = safeHandler(async () => ({
-  text: `Here is what I can do:
-- Inventory: "how many laptops do we have", "show all stock", "show low stock"
-- Purchase requests: "order 5 laptops urgently", "show my requests", "status of PR-2026-IT-0001"
-- Work orders: "show work orders", "status of WO-2026-IT-0001"
-- Vendors: "list approved vendors"
-- Warranties & subscriptions: "expiring warranties", "show subscriptions expiring"
-- Alerts: "what needs my attention", "show pending bills"
-- System: "hello", "help"`,
-  suggestions: ['What needs my attention', 'Show all stock', 'Order 2 laptops', 'Show work orders'],
-}));
+const handleHelp = safeHandler(async ({ userRole, userDept }) => {
+  const reports = ['Admin', 'Accountant'].includes(userRole);
+  const lines = [
+    '- Inventory: "how many laptops do we have", "show all stock", "show low stock"',
+    userRole === 'Accountant' ? null : '- Purchase requests: "order 5 laptops urgently", "show my requests", "status of PR-2026-IT-0001"',
+    '- Work orders: "show work orders", "status of WO-2026-IT-0001"',
+    '- Vendors: "list approved vendors"',
+    '- Warranties & subscriptions: "expiring warranties", "show subscriptions expiring"',
+    '- Alerts: "what needs my attention", "show pending bills"',
+    reports ? '- Reports: "report for October", "what did we spend this month", "what arrives today", "top vendors this quarter", "overdue orders", "slowest stage", "stock issued last month", "what expires next month", "email me last month\'s report"' : null,
+    reports && !(userRole === 'Admin' && userDept) ? '- Any department: add its name, e.g. "CSE report for Q2"' : null,
+    '- System: "hello", "help"',
+  ].filter(Boolean);
+  return {
+    text: `Here is what I can do:\n${lines.join('\n')}`,
+    suggestions: reports
+      ? ['Report for last month', 'What arrives today?', 'What did we spend this month?', 'What needs my attention']
+      : ['What needs my attention', 'Show all stock', 'Order 2 laptops', 'Show work orders'],
+  };
+});
 
 const handleGreeting = safeHandler(async ({ userName }) => {
   const name = userName || 'there';
@@ -802,8 +818,9 @@ const handleGreeting = safeHandler(async ({ userName }) => {
   };
 });
 
-const handleOrderHistory = safeHandler(async ({ prisma }) => {
+const handleOrderHistory = safeHandler(async ({ prisma, ...who }) => {
   const orders = await prisma.purchaseRequest.findMany({
+    where: prScope(who),
     take: 10,
     orderBy: { requested_at: 'desc' },
     include: { items: { include: { product: true } }, user: true },
@@ -929,7 +946,16 @@ const processMessage = async ({ prisma, message, userId, userRole, userName, use
     });
   } catch (e) {}
 
+  // Report questions (Reports page figures) come first; null means "not a report question".
+  const reportAnswer = await handleReportQuestion({ prisma, userId, userRole, userDept, message }).catch((err) => ({
+    intent: 'REPORT_ERROR', text: `I could not build that report: ${err.message}`, suggestions: ['Help'],
+  }));
+  if (reportAnswer) return { confidence: 10, ...reportAnswer };
+
   const extracted = detectIntent(message, products);
+  if (userRole === 'Accountant' && extracted.intent.name === 'CREATE_PURCHASE_REQUEST') {
+    return { intent: extracted.intent.name, confidence: extracted.score, text: 'Purchase requests are raised by faculty and HODs. I can show reports, bills, work orders and stock for you.', suggestions: ['Show pending bills', 'Report for last month', 'Help'] };
+  }
   // Faculty never see prices: no inventory value, and amounts are removed from answers.
   if (userRole === 'Department User' && extracted.intent.name === 'INVENTORY_VALUE') {
     return { intent: extracted.intent.name, confidence: extracted.score, text: 'Prices and stock values are visible only to the HOD and accounts.', suggestions: ['Check all stock', 'Help'] };

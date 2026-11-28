@@ -155,6 +155,13 @@ async function sendNow(month, department, sentBy) {
   return deliver(month, department, recipients, { trigger: 'manual', sentBy });
 }
 
+// Email one report to one user (chatbot "email me the report"), logged like a manual send.
+async function sendToUser(month, department, userId) {
+  const u = await prisma.user.findUnique({ where: { user_id: userId }, select: { user_id: true, name: true, email: true } });
+  if (!u?.email) throw Object.assign(new Error('Your account has no email address'), { status: 400 });
+  return deliver(month, department, [u], { trigger: 'manual', sentBy: userId });
+}
+
 // Send history for the Reports page. department undefined = every report of that month.
 async function sendHistory({ month, department }) {
   const where = {};
@@ -166,4 +173,4 @@ async function sendHistory({ month, department }) {
   return rows.map((r) => ({ ...r, department: r.department || null, sent_by_name: r.sent_by ? names.get(r.sent_by) || null : null }));
 }
 
-module.exports = { runMonthlyReports, sendNow, sendHistory, recipientsFor, fileName };
+module.exports = { runMonthlyReports, sendNow, sendToUser, sendHistory, recipientsFor, fileName };

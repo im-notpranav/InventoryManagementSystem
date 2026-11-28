@@ -199,7 +199,7 @@ function roundedTop(x, y, w, h) {
   return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`;
 }
 
-export function HBars({ rows, empty }) {
+export function HBars({ rows, empty, format = fmtINR }) {
   if (!rows?.length) return <p className="text-sm text-slate-500">{empty || 'Nothing yet.'}</p>;
   const max = Math.max(...rows.map((r) => r.amount), 1);
   return (
@@ -208,7 +208,7 @@ export function HBars({ rows, empty }) {
         <li key={r.name}>
           <div className="flex justify-between gap-2 text-xs mb-1">
             <span className="text-slate-700 truncate">{r.name}</span>
-            <span className="tabular font-semibold text-slate-900">{fmtINR(r.amount)}</span>
+            <span className="tabular font-semibold text-slate-900">{format(r.amount)}</span>
           </div>
           <div className="h-2 rounded-full bg-slate-100">
             <div className="h-2 rounded-full bg-[#17733f] dark:bg-[#2a9a57]" style={{ width: `${Math.max(3, (r.amount / max) * 100)}%` }} />

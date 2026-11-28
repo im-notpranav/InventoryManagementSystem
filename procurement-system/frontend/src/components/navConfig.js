@@ -11,7 +11,7 @@ export const NAV = {
       items: [
         { label: 'Dashboard', icon: LayoutDashboard, to: '/dashboard', hint: 'KPIs and recent activity' },
         { label: 'Reports', icon: FileBarChart, to: '/reports', hint: 'Monthly spend, orders and vendor performance' },
-        { label: 'Assistant', icon: MessageSquare, to: '/chatbot', hint: 'Ask about stock, orders and vendors' },
+        { label: 'Assistant', icon: MessageSquare, to: '/chatbot', hint: 'Ask about stock, orders, reports and spending' },
       ],
     },
     {
@@ -76,6 +76,7 @@ export const NAV = {
         { label: 'Dashboard', icon: LayoutDashboard, to: '/dashboard', hint: 'Bills waiting, unpaid balances, this month' },
         { label: 'Bills & Payments', icon: Receipt, to: '/billing' },
         { label: 'Reports', icon: FileBarChart, to: '/reports' },
+        { label: 'Assistant', icon: MessageSquare, to: '/chatbot', hint: 'Ask about reports, bills and spending' },
       ],
     },
   ],

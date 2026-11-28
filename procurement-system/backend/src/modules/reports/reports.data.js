@@ -13,35 +13,13 @@ const prisma = require('../../config/db');
 const { quantityLedger, WO_LEDGER_INCLUDE, REVIEWED } = require('../../utils/orderCycle');
 const { daysUntil } = require('../../utils/lateOrders');
 
-const DAY = 864e5;
-const IST = 330 * 60e3; // UTC+05:30
-const pad = (n) => String(n).padStart(2, '0');
+const {
+  DAY, istDayStart, dayAfter, monthKey, monthRange, shiftMonth, isMonth, monthLabel, monthsBetween, parsePeriod,
+} = require('./reports.period');
+
 const round1 = (n) => Math.round(Number(n || 0) * 10) / 10;
 const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 const num = (v) => Number(v || 0);
-
-// ── IST calendar helpers ─────────────────────────────────────
-const ist = (d) => new Date(new Date(d).getTime() + IST); // read the result with getUTC*()
-const istMidnight = (y, m, day = 1) => new Date(Date.UTC(y, m, day) - IST); // m is 0-based, may overflow
-const istDayStart = (d) => { const x = ist(d); return istMidnight(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()); };
-const dayAfter = (d) => new Date(istDayStart(d).getTime() + DAY); // first instant after day d ends
-
-const monthKey = (d) => { const x = ist(d); return `${x.getUTCFullYear()}-${pad(x.getUTCMonth() + 1)}`; };
-const parseMonth = (month) => String(month).split('-').map(Number);
-const monthRange = (month) => {
-  const [y, m] = parseMonth(month);
-  return { from: istMidnight(y, m - 1), to: istMidnight(y, m) };
-};
-const shiftMonth = (month, by) => {
-  const [y, m] = parseMonth(month);
-  const d = new Date(Date.UTC(y, m - 1 + by, 1));
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`;
-};
-const isMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(v || ''));
-const monthLabel = (month, short = false) => {
-  const [y, m] = parseMonth(month);
-  return new Date(Date.UTC(y, m - 1, 15)).toLocaleString('en-IN', short ? { month: 'short', timeZone: 'UTC' } : { month: 'long', year: 'numeric', timeZone: 'UTC' });
-};
 
 // Days between two instants (null if either is missing), never negative.
 const span = (a, b) => (a && b ? Math.max(0, (new Date(b) - new Date(a)) / DAY) : null);
@@ -61,14 +39,17 @@ const groupSum = (rows, keyFn, valFn) => {
 
 // Paid and committed (work orders issued, minus cancelled ones) per month for the last `count` months up to `month`.
 async function spendTrend(month, dept, count = 6) {
-  const first = shiftMonth(month, -(count - 1));
-  const { from } = monthRange(first);
-  const { to } = monthRange(month);
+  return spendByMonth(monthsBetween(shiftMonth(month, -(count - 1)), month), dept);
+}
+
+// Same, for the given list of consecutive months.
+async function spendByMonth(months, dept) {
+  const { from } = monthRange(months[0]);
+  const { to } = monthRange(months[months.length - 1]);
   const [payments, wos] = await Promise.all([
     prisma.payment.findMany({ where: { paid_on: { gte: from, lt: to }, shipment: { wo: { request: deptWhere(dept) } } }, select: { amount: true, paid_on: true } }),
     prisma.workOrder.findMany({ where: { created_at: { gte: from, lt: to }, cancelled_at: null, request: deptWhere(dept) }, select: { agreed_price: true, created_at: true } }),
   ]);
-  const months = Array.from({ length: count }, (_, i) => shiftMonth(first, i));
   return months.map((m) => ({
     month: m,
     label: monthLabel(m, true),
@@ -90,21 +71,30 @@ function stage(key, label, rows) {
   };
 }
 
-// ── Monthly report ───────────────────────────────────────────
+// ── Report for a period (month, quarter, financial year or date range) ──
+// The monthly report is the same report for a one-month period.
 async function monthlyReport(month, dept = null) {
-  const { from, to } = monthRange(month);
+  return periodReport(parsePeriod(month), dept);
+}
+
+async function periodReport(period, dept = null) {
+  const { from, to } = period;
   const now = new Date();
   const asOf = to < now ? to : now;
   const inMonth = { gte: from, lt: to };
   const scope = deptWhere(dept);
   const woScope = { request: scope };
-  const nextMonth = shiftMonth(month, 1);
+  // Expiring list: the month after the period, or next month while a longer period is still running.
+  const nextMonth = period.kind === 'month' || to <= now ? monthKey(to) : shiftMonth(monthKey(now), 1);
   const next = monthRange(nextMonth);
+  // Bars: every month of the period, at least six.
+  const monthsIn = monthsBetween(period.first_month, period.last_month);
+  const trendMonths = monthsIn.length >= 6 ? monthsIn : monthsBetween(shiftMonth(period.last_month, -5), period.last_month);
 
   const [
     prs, received, reviewed, wosIssued, wosCancelled, payments, rfqs, quotes, mismatches,
     billsAtEnd, wosAtEnd, decisions, rfqRequests, billApprovals, paidBills,
-    renewals, newSubs, expSubs, expWarranties, newWarranties, trend,
+    renewals, newSubs, expSubs, expWarranties, newWarranties, trend, prevPaid, stockRows, movements,
   ] = await Promise.all([
     prisma.purchaseRequest.findMany({
       where: { requested_at: inMonth, ...scope },
@@ -194,7 +184,21 @@ async function monthlyReport(month, dept = null) {
       orderBy: { end_date: 'asc' },
     }),
     prisma.warranty.count({ where: { ...scope, created_at: inMonth } }),
-    spendTrend(month, dept),
+    spendByMonth(trendMonths, dept),
+    prisma.payment.aggregate({ _sum: { amount: true }, where: { paid_on: { gte: period.prev_from, lt: period.prev_to }, shipment: { wo: woScope } } }),
+    // Stock: levels right now, and every stock change in the period.
+    prisma.inventory.findMany({
+      where: scope,
+      select: { department: true, quantity_available: true, reorder_point: true, product: { select: { name: true, unit: true, unit_price: true, is_active: true, category: { select: { name: true } } } } },
+    }),
+    prisma.stockMovement.findMany({
+      where: { created_at: inMonth, inventory: scope },
+      select: {
+        kind: true, change: true, qty_after: true, reason: true, issued_to: true, ref: true, created_at: true,
+        user: { select: { name: true } }, inventory: { select: { department: true, product: { select: { name: true, unit: true } } } },
+      },
+      orderBy: { created_at: 'asc' },
+    }),
   ]);
 
   // Orders placed
@@ -221,7 +225,7 @@ async function monthlyReport(month, dept = null) {
   // Spending
   const paidTotal = round2(payments.reduce((t, p) => t + num(p.amount), 0));
   const committedTotal = round2(wosIssued.reduce((t, w) => t + num(w.agreed_price), 0));
-  const prev = trend[trend.length - 2]?.paid || 0;
+  const prev = round2(num(prevPaid._sum.amount));
   const outstanding = round2(billsAtEnd.reduce((t, s) => t + Math.max(0, num(s.billable_amount) - s.payments.reduce((a, p) => a + num(p.amount), 0)), 0));
   const acceptedValue = reviewed.flatMap((s) => s.items.map((i) => ({ i, value: (i.qty_accepted || 0) * num(i.unit_price) })));
 
@@ -316,23 +320,63 @@ async function monthlyReport(month, dept = null) {
     })),
   };
 
+  // Stock
+  const activeStock = stockRows.filter((r) => r.product.is_active);
+  const stockItem = (r) => ({
+    product: r.product.name, unit: r.product.unit, department: r.department, category: r.product.category?.name || null,
+    quantity: r.quantity_available, reorder_point: r.reorder_point,
+  });
+  const outRows = activeStock.filter((r) => r.quantity_available <= 0);
+  const lowRows = activeStock.filter((r) => r.quantity_available > 0 && r.quantity_available <= r.reorder_point);
+  const sumUnits = (rows) => rows.reduce((t, m) => t + Math.abs(m.change), 0);
+  const issues = movements.filter((m) => m.kind === 'issue');
+  const receipts = movements.filter((m) => m.kind === 'receipt');
+  const adjustments = movements.filter((m) => m.kind === 'adjust');
+  const unitsBy = (rows, keyFn) => {
+    const map = new Map();
+    for (const m of rows) {
+      const k = keyFn(m) || '—';
+      const x = map.get(k) || { name: k, quantity: 0, times: 0 };
+      x.quantity += Math.abs(m.change);
+      x.times += 1;
+      map.set(k, x);
+    }
+    return [...map.values()].sort((a, b) => b.quantity - a.quantity);
+  };
+  const stock = {
+    items: activeStock.length,
+    value: round2(activeStock.reduce((t, r) => t + Math.max(0, r.quantity_available) * num(r.product.unit_price), 0)),
+    low_count: lowRows.length,
+    out_count: outRows.length,
+    low: [...outRows, ...lowRows].sort((a, b) => a.quantity_available - b.quantity_available || a.product.name.localeCompare(b.product.name)).slice(0, 100).map(stockItem),
+    received_units: sumUnits(receipts),
+    issued_units: sumUnits(issues),
+    adjustments: adjustments.length,
+    issued_by_product: unitsBy(issues, (m) => m.inventory.product.name).slice(0, 10),
+    issued_to: unitsBy(issues, (m) => m.issued_to).slice(0, 10),
+    issues: issues.slice(-200).reverse().map((m) => ({
+      at: m.created_at, product: m.inventory.product.name, unit: m.inventory.product.unit, department: m.inventory.department,
+      quantity: Math.abs(m.change), left: m.qty_after, issued_to: m.issued_to, reason: m.reason, by: m.user?.name || null,
+    })),
+  };
+
   // Highlights
   const cycle = deliveries.length ? Math.round(deliveries.reduce((t, d) => t + d.cycle_days, 0) / deliveries.length) : null;
   const onTime = deliveries.length ? Math.round((deliveries.filter((d) => d.on_time).length / deliveries.length) * 100) : null;
   const change = prev ? Math.round(((paidTotal - prev) / prev) * 100) : null;
   const topProducts = groupSum(acceptedValue, (x) => x.i.request_item.product.name, (x) => x.value).slice(0, 5);
   const byCategory = groupSum(acceptedValue, (x) => x.i.request_item.product.category?.name || 'Uncategorised', (x) => x.value);
-  const cutOff = to < now ? 'at month end' : 'right now';
+  const cutOff = to < now ? `at the end of the ${period.unit}` : 'right now';
   const slowest = stages.filter((s) => s.count).sort((a, b) => b.avg_days - a.avg_days)[0];
 
   const insights = [];
-  if (change != null) insights.push(`Payments ${change >= 0 ? 'rose' : 'fell'} ${Math.abs(change)}% compared with last month.`);
+  if (change != null) insights.push(`Payments ${change >= 0 ? 'rose' : 'fell'} ${Math.abs(change)}% compared with ${period.prev}.`);
   if (cycle != null) insights.push(`On average a request took ${cycle} day(s) from raising to arrival at the gate.`);
   if (slowest && slowest.avg_days >= 1) insights.push(`Slowest step: ${slowest.label} took ${slowest.avg_days} day(s) on average (longest ${slowest.slowest}, ${slowest.max_days} days).`);
   if (onTime != null) insights.push(`${onTime}% of deliveries arrived on or before the deadline first agreed.`);
   if (topProducts[0]) insights.push(`Highest spend item: ${topProducts[0].name} (Rs. ${topProducts[0].amount.toLocaleString('en-IN')}).`);
   if (overdue.length) insights.push(`${overdue.length} work order(s) were overdue ${cutOff}.`);
-  if (wosCancelled.length) insights.push(`${wosCancelled.length} work order(s) were cancelled or declined this month.`);
+  if (wosCancelled.length) insights.push(`${wosCancelled.length} work order(s) were cancelled or declined ${period.noun}.`);
   if (outstanding > 0) insights.push(`Rs. ${outstanding.toLocaleString('en-IN')} was reviewed or approved but not yet paid ${cutOff}.`);
   if (subscriptionSpend > 0) insights.push(`Rs. ${subscriptionSpend.toLocaleString('en-IN')} went on ${renewalRows.length + newSubRows.length} subscription renewal(s) or new subscription(s).`);
   const expiring = tracker.expiring_subscriptions.length + tracker.expiring_warranties.length;
@@ -342,13 +386,17 @@ async function monthlyReport(month, dept = null) {
   // HODs may approve their own requests; the report lists them so they can be checked.
   const selfApproved = decisions.filter((l) => l.action === 'approved' && l.approver_id === l.request.requested_by).map((l) => l.request.pr_number);
   if (selfApproved.length) insights.push(`${selfApproved.length} request(s) were self-approved by the person who raised them: ${selfApproved.slice(0, 10).join(', ')}${selfApproved.length > 10 ? ', …' : ''}.`);
-  if (!insights.length) insights.push('No procurement activity this month.');
+  const stockParts = [stock.out_count && `${stock.out_count} item(s) are out of stock`, stock.low_count && `${stock.low_count} item(s) are at or below the reorder point`].filter(Boolean);
+  if (stockParts.length) insights.push(`Right now ${stockParts.join(' and ')}.`);
+  if (stock.issued_units) insights.push(`${stock.issued_units.toLocaleString('en-IN')} unit(s) were issued from stock ${period.noun}${stock.issued_by_product[0] ? `, most of all ${stock.issued_by_product[0].name} (${stock.issued_by_product[0].quantity.toLocaleString('en-IN')})` : ''}.`);
+  if (!insights.length) insights.push(`No procurement activity ${period.noun}.`);
 
   return {
-    month, label: monthLabel(month), department: dept, generated_at: now, as_of: asOf,
+    month: period.key, label: period.label, department: dept, generated_at: now, as_of: asOf,
+    period: { kind: period.kind, key: period.key, label: period.label, noun: period.noun, prev: period.prev, unit: period.unit, from, to },
     summary: {
       orders_placed: prs.length, deliveries_received: received.length, committed: committedTotal, paid: paidTotal,
-      paid_last_month: prev, change_pct: change, outstanding, on_time_pct: onTime, avg_cycle_days: cycle, overdue_orders: overdue.length,
+      paid_last_month: prev, paid_prev: prev, change_pct: change, outstanding, on_time_pct: onTime, avg_cycle_days: cycle, overdue_orders: overdue.length,
       cancelled_orders: wosCancelled.length, subscription_spend: subscriptionSpend, expiring_next_month: expiring,
       self_approved: selfApproved.length, self_approved_refs: selfApproved,
     },
@@ -375,6 +423,7 @@ async function monthlyReport(month, dept = null) {
     tracker,
     vendors: vendorRows,
     overdue,
+    stock,
     insights,
   };
 }
@@ -521,4 +570,60 @@ async function dashboard(dept = null) {
   };
 }
 
-module.exports = { monthlyReport, dashboard, monthKey, shiftMonth, isMonth, monthLabel, monthRange, istDayStart };
+// ── Today (Reports page and chatbot) ─────────────────────────
+// What arrives today, what arrived, which work orders fall due today, and the spend so far this month.
+async function todayView(dept = null) {
+  const now = new Date();
+  const month = monthKey(now);
+  const today = istDayStart(now);
+  const tomorrow = new Date(today.getTime() + DAY);
+  const woScope = { request: deptWhere(dept) };
+  const arrivalInclude = {
+    wo: { select: { wo_number: true, vendor: { select: { vendor_name: true } }, request: { select: { pr_number: true, department: true } } } },
+    items: { select: { qty_shipped: true, request_item: { select: { product: { select: { name: true } } } } } },
+  };
+  const [trend, expected, arrived, dueWos, unpaid] = await Promise.all([
+    spendTrend(month, dept, 2),
+    prisma.shipment.findMany({
+      where: { status: { in: ['dispatched', 'gate_blocked'] }, expected_arrival: { lt: tomorrow }, wo: woScope },
+      include: arrivalInclude, orderBy: { expected_arrival: 'asc' },
+    }),
+    prisma.shipment.findMany({ where: { received_at: { gte: today, lt: tomorrow }, wo: woScope }, include: arrivalInclude, orderBy: { received_at: 'desc' } }),
+    prisma.workOrder.findMany({
+      where: { status: { in: ['issued', 'in_delivery'] }, delivery_deadline: { gte: today, lt: tomorrow }, ...woScope },
+      include: { ...WO_LEDGER_INCLUDE, vendor: { select: { vendor_name: true } }, request: { select: { pr_number: true, department: true } } },
+    }),
+    prisma.shipment.findMany({
+      where: { status: { in: ['reviewed', 'bill_approved'] }, wo: woScope },
+      select: { billable_amount: true, payments: { select: { amount: true } } },
+    }),
+  ]);
+  const arrival = (s) => ({
+    shipment_id: s.shipment_id, shipment_number: s.shipment_number, status: s.status, vendor: s.wo.vendor.vendor_name,
+    wo_number: s.wo.wo_number, pr_number: s.wo.request.pr_number, department: s.wo.request.department,
+    vehicle_number: s.vehicle_number, num_packages: s.num_packages, expected_arrival: s.expected_arrival, received_at: s.received_at,
+    late: Boolean(s.expected_arrival && s.expected_arrival < today),
+    items: s.items.map((i) => `${i.request_item.product.name} × ${i.qty_shipped}`).join(', '),
+  });
+  const due = dueWos.map((w) => ({
+    wo_number: w.wo_number, vendor: w.vendor.vendor_name, pr_number: w.request.pr_number, department: w.request.department,
+    deadline: w.delivery_deadline,
+    open: quantityLedger(w).filter((l) => l.remaining > 0).map((l) => `${l.product?.name} × ${l.remaining}`).join(', '),
+  })).filter((w) => w.open);
+  const cur = trend[trend.length - 1];
+  const last = trend[trend.length - 2] || { paid: 0, committed: 0 };
+  return {
+    department: dept,
+    date: today,
+    expected: expected.map(arrival),
+    arrived: arrived.map(arrival),
+    due_today: due,
+    month: {
+      key: month, label: monthLabel(month),
+      paid: cur.paid, committed: cur.committed, paid_last_month: last.paid, committed_last_month: last.committed,
+      unpaid_now: round2(unpaid.reduce((t, s) => t + Math.max(0, num(s.billable_amount) - s.payments.reduce((a, p) => a + num(p.amount), 0)), 0)),
+    },
+  };
+}
+
+module.exports = { monthlyReport, periodReport, dashboard, todayView, monthKey, shiftMonth, isMonth, monthLabel, monthRange, istDayStart, parsePeriod };

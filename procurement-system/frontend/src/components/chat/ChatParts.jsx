@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { Bot, Copy, Check, CheckCircle2, ArrowRight, AlertTriangle, RotateCcw } from 'lucide-react';
+import { Bot, Copy, Check, CheckCircle2, ArrowRight, AlertTriangle, RotateCcw, FileBarChart, Download, Sheet, Mail, Loader2 } from 'lucide-react';
 import Avatar from '../ui/Avatar';
-import { cn, fmtTime } from '../../lib/utils';
+import api from '../../api/axios';
+import { cn, fmtTime, errMsg } from '../../lib/utils';
 
 /* ───────── Safe, tiny markdown → React (bold, italic, code, bullets, numbered) ───────── */
 function inline(text, keyBase) {
@@ -97,6 +98,92 @@ export function OpenRequestCard({ result }) {
   );
 }
 
+/** Report answer: open the Reports page, download the PDF / Excel, or confirm "email me". */
+export function ReportCard({ result }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState(null); // { ok, text }
+  const params = { period: result.period, department: result.department || undefined };
+  const download = async (kind) => {
+    setBusy(kind);
+    setNote(null);
+    try {
+      const res = await api.get(`/reports/monthly/${kind}`, { params, responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `procurement-report-${result.period}${result.department ? `-${result.department.replace(/[^A-Za-z0-9]+/g, '')}` : ''}.${kind}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      setNote({ ok: false, text: errMsg(e, 'Could not download the file') });
+    } finally {
+      setBusy('');
+    }
+  };
+  const email = async () => {
+    setBusy('email');
+    setNote(null);
+    try {
+      const res = await api.post('/reports/monthly/send-me', { month: result.month, department: result.department || undefined });
+      setNote({ ok: true, text: res.data?.message || 'Report emailed' });
+    } catch (e) {
+      setNote({ ok: false, text: errMsg(e, 'Could not email the report') });
+    } finally {
+      setBusy('');
+    }
+  };
+  const btn = 'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-50';
+  const plain = 'border-slate-200 bg-surface text-slate-700 hover:border-brand-300';
+  const sent = note?.ok && result.confirm_email;
+  return (
+    <motion.div initial={{ opacity: 0, y: 6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} className="mt-2 rounded-xl border border-brand-200 bg-brand-50 p-3 max-w-sm">
+      <div className="flex items-center gap-2 text-brand-800 font-semibold text-sm">
+        <FileBarChart className="w-4 h-4" /> {result.label}{result.department ? ` · ${result.department}` : ''}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {result.confirm_email && !sent && (
+          <button type="button" disabled={!!busy} onClick={email} className={cn(btn, 'border-brand-500 bg-brand-500 text-white hover:bg-brand-600')}>
+            {busy === 'email' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />} Send to {result.confirm_email}
+          </button>
+        )}
+        <button type="button" onClick={() => navigate(result.url)} className={cn(btn, plain)}>
+          Open report <ArrowRight className="w-3 h-3" />
+        </button>
+        {!result.today && (
+          <>
+            <button type="button" disabled={!!busy} onClick={() => download('pdf')} className={cn(btn, plain)}>
+              {busy === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />} PDF
+            </button>
+            <button type="button" disabled={!!busy} onClick={() => download('xlsx')} className={cn(btn, plain)}>
+              {busy === 'xlsx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sheet className="w-3.5 h-3.5" />} Excel
+            </button>
+          </>
+        )}
+      </div>
+      {note && <p className={cn('mt-2 text-xs', note.ok ? 'text-emerald-700' : 'text-red-700')}>{note.text}</p>}
+    </motion.div>
+  );
+}
+
+/** Starter prompts for the chat's empty state, by role. */
+export function startersFor(role) {
+  const reports = ['Admin', 'Accountant'].includes(role);
+  const list = [
+    reports && { key: 'today', title: 'Arriving today', desc: 'Deliveries expected at the gate', prompt: 'What orders arrive today?' },
+    reports && { key: 'spend', title: 'Spend this month', desc: 'Paid, committed and unpaid so far', prompt: 'What did we spend this month?' },
+    reports && { key: 'report', title: "Last month's report", desc: 'Headline figures and highlights', prompt: 'Report for last month' },
+    { key: 'summary', title: 'Daily summary', desc: 'What needs attention today?', prompt: 'What needs my attention today?' },
+    { key: 'stock', title: 'Low stock', desc: 'Items running low', prompt: 'What items are running low?' },
+    role !== 'Accountant' && { key: 'requests', title: 'My requests', desc: 'Your purchase requests', prompt: 'Show my purchase requests' },
+    role === 'Accountant' && { key: 'bills', title: 'Pending bills', desc: 'Bills waiting for you', prompt: 'Show pending bills' },
+    { key: 'warranty', title: 'Warranties', desc: 'Coverage ending soon', prompt: 'Show expiring warranties' },
+    role === 'Department User' && { key: 'raise', title: 'Raise a request', desc: 'e.g. order 5 laptops', prompt: 'Create a purchase request for 5 laptops' },
+    { key: 'vendors', title: 'Vendors', desc: 'Approved suppliers', prompt: 'Show all vendors' },
+  ].filter(Boolean);
+  return list.slice(0, 6);
+}
+
 export function SuggestionChips({ items = [], onPick, className = '', size = 'md' }) {
   if (!items.length) return null;
   return (
@@ -156,6 +243,7 @@ export function MessageBubble({ msg, userName, onRetry, onSuggest, compact = fal
           <button type="button" onClick={() => onRetry(msg.retryText)} className="mt-1 text-xs font-medium text-brand-700 inline-flex items-center gap-1 hover:underline"><RotateCcw className="w-3 h-3" /> Try again</button>
         )}
         {msg.action_result?.type === 'OPEN_PURCHASE_REQUEST_FORM' && <OpenRequestCard result={msg.action_result} />}
+        {msg.action_result?.type === 'REPORT_LINKS' && <ReportCard result={msg.action_result} />}
         {!isUser && onSuggest && <SuggestionChips items={msg.suggestions} onPick={onSuggest} className="mt-2" size={compact ? 'sm' : 'md'} />}
         <p className={cn('mt-1 text-[10px] text-slate-400', isUser && 'text-right')}>{fmtTime(msg.timestamp)}</p>
       </div>

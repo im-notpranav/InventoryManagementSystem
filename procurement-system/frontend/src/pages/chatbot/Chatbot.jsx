@@ -1,21 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { SendHorizontal, Trash2, Package, ClipboardList, Shield, ShoppingCart, Store, BarChart3, WifiOff } from 'lucide-react';
+import { SendHorizontal, Trash2, WifiOff, AlertTriangle, BarChart3, ClipboardList, FileBarChart, IndianRupee, Receipt, Shield, ShoppingCart, Store, Truck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import API from '../../api/index';
-import { MessageBubble, TypingDots, BotAvatar } from '../../components/chat/ChatParts';
+import { MessageBubble, TypingDots, BotAvatar, startersFor } from '../../components/chat/ChatParts';
 import { Badge, Button, useConfirm } from '../../components/ui';
 import { useReducedMotion } from '../../hooks';
 import { cn } from '../../lib/utils';
 
-const STARTERS = [
-  { icon: BarChart3, title: 'Daily summary', desc: 'What needs attention today?', prompt: 'What needs my attention today?', tone: 'bg-brand-50 text-brand-700' },
-  { icon: Package, title: 'Stock levels', desc: 'Items in stock right now', prompt: 'What items are in stock?', tone: 'bg-emerald-50 text-emerald-700' },
-  { icon: ClipboardList, title: 'Pending requests', desc: 'Purchase requests awaiting approval', prompt: 'Show me all pending purchase requests', tone: 'bg-amber-50 text-amber-700' },
-  { icon: Shield, title: 'Expiring warranties', desc: 'Coverage ending this month', prompt: 'Which warranties are expiring this month?', tone: 'bg-violet-50 text-violet-700' },
-  { icon: ShoppingCart, title: 'Raise a request', desc: 'e.g. order 5 laptops', prompt: 'Create a purchase request for 5 laptops', tone: 'bg-pink-50 text-pink-700' },
-  { icon: Store, title: 'Vendors', desc: 'Approved suppliers', prompt: 'Show all vendors', tone: 'bg-teal-50 text-teal-700' },
-];
+// Icon and colour of each starter prompt (see startersFor).
+const STYLE = {
+  today: { icon: Truck, tone: 'bg-blue-50 text-blue-700' },
+  spend: { icon: IndianRupee, tone: 'bg-violet-50 text-violet-700' },
+  report: { icon: FileBarChart, tone: 'bg-brand-50 text-brand-700' },
+  summary: { icon: BarChart3, tone: 'bg-brand-50 text-brand-700' },
+  stock: { icon: AlertTriangle, tone: 'bg-amber-50 text-amber-700' },
+  requests: { icon: ClipboardList, tone: 'bg-blue-50 text-blue-700' },
+  bills: { icon: Receipt, tone: 'bg-emerald-50 text-emerald-700' },
+  warranty: { icon: Shield, tone: 'bg-violet-50 text-violet-700' },
+  raise: { icon: ShoppingCart, tone: 'bg-pink-50 text-pink-700' },
+  vendors: { icon: Store, tone: 'bg-teal-50 text-teal-700' },
+};
 
 const THINKING = ['Checking the database…', 'Analysing your request…', 'Scanning inventory…', 'Almost there…'];
 
@@ -86,6 +91,8 @@ export default function Chatbot() {
   };
 
   const firstName = user?.name || 'there';
+  const starters = startersFor(user?.role).map((x) => ({ ...x, ...STYLE[x.key] }));
+  const reportsRole = ['Admin', 'Accountant'].includes(user?.role);
 
   return (
     <div className="flex flex-col -mx-3 sm:-mx-6 lg:-mx-8 -mt-4 -mb-8" style={{ height: 'calc(100vh - 76px)' }}>
@@ -114,9 +121,9 @@ export default function Chatbot() {
             <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="pt-6 sm:pt-12 text-center">
               <BotAvatar className="!w-14 !h-14 [&>svg]:w-7 [&>svg]:h-7 mx-auto" />
               <h2 className="text-2xl sm:text-[28px] font-bold text-slate-900 mt-5">Hello, {firstName}</h2>
-              <p className="mt-1.5 text-slate-500 text-[15px]">Ask about stock, purchase requests or warranties, or raise a purchase request.</p>
+              <p className="mt-1.5 text-slate-500 text-[15px]">{reportsRole ? "Ask about today's deliveries, spending, reports, stock or orders. Reports can be downloaded or emailed from the chat." : 'Ask about stock, purchase requests or warranties, or raise a purchase request.'}</p>
               <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
-                {STARTERS.map((s, i) => (
+                {starters.map((s, i) => (
                   <motion.button key={s.title} type="button" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 + i * 0.05 }} onClick={() => send(s.prompt)} className="text-left group">
                     <div className="surface surface-hover p-4 h-full">
                       <span className={cn('w-9 h-9 rounded-xl grid place-items-center', s.tone)}><s.icon className="w-4 h-4" /></span>

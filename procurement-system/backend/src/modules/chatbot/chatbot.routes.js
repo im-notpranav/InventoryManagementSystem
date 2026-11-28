@@ -14,7 +14,7 @@ router.get('/status', (req, res) => {
 });
 
 // POST /api/chatbot/message
-router.post('/message', requireAuth, requireRole('Admin', 'Department User'), async (req, res) => {
+router.post('/message', requireAuth, requireRole('Admin', 'Department User', 'Accountant'), async (req, res) => {
   try {
     const { message } = req.body || {};
     if (!message || typeof message !== 'string' || !message.trim()) {

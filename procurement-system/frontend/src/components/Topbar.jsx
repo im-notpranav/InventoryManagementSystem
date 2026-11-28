@@ -46,7 +46,7 @@ export default function Topbar({ title, onMenu, children }) {
   const userRef = useRef(null);
 
   const unread = notifs.filter((n) => !n.is_read).length;
-  const chatbotAllowed = ['Admin', 'Department User'].includes(user?.role);
+  const chatbotAllowed = ['Admin', 'Department User', 'Accountant'].includes(user?.role);
 
   const loadNotifs = useCallback(async () => {
     try {

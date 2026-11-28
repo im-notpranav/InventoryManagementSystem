@@ -38,7 +38,7 @@ const ROLE_PAGES = {
   'Department User': ['Dashboard', 'PurchaseRequestPage', 'GoodsReviewPage', 'InventoryPage', 'WarrantiesPage', 'ChatbotPage', 'NotificationsPage', 'SettingsPage'],
   Vendor: ['VendorPortalPage', 'NotificationsPage', 'SettingsPage'],
   Watchman: ['GateEntryPage', 'NotificationsPage', 'SettingsPage'],
-  Accountant: ['Dashboard', 'BillingPage', 'ReportsPage', 'NotificationsPage', 'SettingsPage'],
+  Accountant: ['Dashboard', 'BillingPage', 'ReportsPage', 'ChatbotPage', 'NotificationsPage', 'SettingsPage'],
 };
 
 const prefetched = new Set();
@@ -117,7 +117,7 @@ export default function AppRouter() {
         <Route path="products" element={page(['Admin'], <ProductsPage />)} />
         <Route path="goods-review" element={page(['Admin', 'Department User'], <GoodsReviewPage />)} />
         <Route path="users" element={page(['Admin'], <UsersPage />)} />
-        <Route path="chatbot" element={page(['Admin', 'Department User'], <ChatbotPage />)} />
+        <Route path="chatbot" element={page(['Admin', 'Department User', 'Accountant'], <ChatbotPage />)} />
         <Route path="vendor-portal" element={page(['Vendor'], <VendorPortalPage />)} />
         <Route path="gate-entry" element={page(['Watchman', 'Admin'], <GateEntryPage />)} />
         <Route path="billing" element={page(['Admin', 'Accountant'], <BillingPage />)} />
